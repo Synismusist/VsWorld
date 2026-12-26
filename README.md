@@ -30,13 +30,13 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
 
 ### Parameters & Modes
 
-- **Harmonics (`a_n`, `b_n`)**: Numerator (*Harmonic*) and denominator (*Subharmonic*) for each of the 8 generators (`1..1024`). Default generators are the first 8 primes (`2, 3, 5, 7, 11, 13, 17, 19`).
-- **Monzo Range (`x_min`, `x_max`)**: Lower and upper exponent bounds (`-30..30`) for each generator.
+- **Harmonics (`a_n`, `b_n`)**: Numerator (*Harmonic*) and denominator (*Subharmonic*) for each of the 8 generators (`1..1024`), with an inline OLED `a/b` readout per row. Default generators are the first 8 primes (`2, 3, 5, 7, 11, 13, 17, 19`).
+- **Monzo Range (`x_min`, `x_max`)**: Lower and upper exponent bounds (`-30..30`) for each generator, with an inline OLED `min..max` readout per row (inactive `0..0` rows dim automatically).
   - Row LEDs light up red if `x_min > x_max`.
   - The top **Monzo** LED (and all row LEDs) light up red if the total number of generated monzos exceeds the limit (`1,000,000`).
 - **Default mode** (*Guess* and *Remap* both off): Quantizes each input pitch to the closest available pitch in the generated tuning list.
-- **Guess**: Searches within the configured `±cents` window (`1..150 cents`) around each input pitch and picks the monzo with the smallest **Tenney harmonic distance** to the root.
-- **Remap**: Maps incoming keyboard steps (`1..100 keys/octave`) sequentially onto the sorted scale steps around `0 V`, making non-12-tone scales directly playable from a standard MIDI keyboard. *(Mutually exclusive with Guess.)*
+- **Guess**: Searches within the configured `±cents` window (`1..150 cents`, shown in the inline OLED) around each input pitch and picks the monzo with the smallest **Tenney harmonic distance** to the root.
+- **Remap**: Maps incoming keyboard steps (`1..100 keys/octave`, shown in the inline OLED) sequentially onto the sorted scale steps around `0 V`, making non-12-tone scales directly playable from a standard MIDI keyboard. *(Mutually exclusive with Guess.)*
 
 ### Tuning Circle Display
 
@@ -44,9 +44,20 @@ The OLED display visualizes the generated tuning system and currently active voi
 
 - **Outer ring**: Allowed pitches in the scale.
 - **Inner ring**: Active quantized voices from the polyphonic input.
-- **Top-right button (`PITCH` / `FREQ`)**: Switches between logarithmic **Pitch space** and linear **Frequency space** (also updates the panel formula dynamically).
+- **Top-right button (`PITCH` / `FREQ`)**: Switches between logarithmic **Pitch space** and linear **Frequency space**.
 - **Center button (`1 OCT` / `3 OCT`)**: Switches between the 1-octave **Circle** view and the 3-octave **Spiral** view.
 - **Corner HUD**: Displays the active space (`PITCH`/`FREQ`), octave mode (`1 OCT`/`3 OCT`), and number of visible scale steps.
+
+### Factory Presets
+
+Presets are organized into 6 categories under *Preset → Factory presets*:
+
+- **3-Limit** — Pythagorean scales & modes (`12 Notes`, `Major/Minor Pentatonic`, `Lydian` through `Locrian`)
+- **5-Limit** — Classic 5-limit just intonation modes, hexatonic scales & chromatic lattice
+- **7-Limit** — Septimal scales (`7-Limit Lattice`, `Septimal Blues`, `Septimal Major/Minor`, `Archytas 2-3-7`)
+- **Higher Limits** — 11-limit & 13-limit lattices, `Otonality`/`Utonality`, and `Maqam Neutral (11-Limit)`
+- **Non-Octave** — `Bohlen-Pierce` tritave systems, `Tritave Pentatonic`, and the Pythagorean comma spirals
+- **Chords** — Pure just chords (`Just Major 7th`, `Just Minor 7th`, `Septimal Minor 7th`, `Harmonic Overtone`, `Open Sus`, `Subharmonic Undertone`)
 
 ### Panel Theme
 

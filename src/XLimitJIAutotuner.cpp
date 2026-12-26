@@ -918,9 +918,9 @@ struct TuningCircleBezel : Widget {
 
 struct TuningCircleBg : Widget {
 
-	static constexpr float RADIUS_OUTER_MM = 22.8f;
-	static constexpr float RADIUS_MIDDLE_MM = 13.6f;
-	static constexpr float RADIUS_INNER_MM = 4.6f;
+	static constexpr float RADIUS_OUTER_MM = 29.5f;
+	static constexpr float RADIUS_MIDDLE_MM = 17.5f;
+	static constexpr float RADIUS_INNER_MM = 5.4f;
 
 	std::vector<float> mAngles{
 		0.f,
@@ -964,17 +964,17 @@ struct TuningCircleBg : Widget {
 		}
 
 		nvgFontFaceId(args.vg, font->handle);
-		nvgFontSize(args.vg, 8.5f);
-		nvgTextLetterSpacing(args.vg, 0.4f);
+		nvgFontSize(args.vg, 10.5f);
+		nvgTextLetterSpacing(args.vg, 0.5f);
 
 		NVGcolor hudColor = mIsDark
-			? nvgRGBA(205, 170, 255, 165)
-			: nvgRGBA(190, 210, 235, 175);
+			? nvgRGBA(205, 170, 255, 175)
+			: nvgRGBA(190, 210, 235, 185);
 		nvgFillColor(args.vg, hudColor);
 
-		const float padX = mm2px(2.4f);
-		const float padTop = mm2px(4.2f);
-		const float padBot = box.size.y - mm2px(2.1f);
+		const float padX = mm2px(2.8f);
+		const float padTop = mm2px(5.0f);
+		const float padBot = box.size.y - mm2px(2.5f);
 
 		// Top-left: Pitch / Freq space indicator
 		nvgTextAlign(args.vg, NVG_ALIGN_LEFT | NVG_ALIGN_BASELINE);
@@ -1421,61 +1421,6 @@ struct TuningCircle : Widget {
 	}
 };
 
-
-struct FormulaDisplay : Widget {
-
-	XLimitJIAutotuner* mModule = nullptr;
-	FramebufferWidget* mFb = nullptr;
-	SvgWidget* mSvg = nullptr;
-
-	std::shared_ptr<Svg> mPitchLight;
-	std::shared_ptr<Svg> mPitchDark;
-	std::shared_ptr<Svg> mFreqLight;
-	std::shared_ptr<Svg> mFreqDark;
-
-	bool mInitialized = false;
-	bool mLastDark = false;
-	bool mLastFreqSpace = false;
-
-	FormulaDisplay() {
-		mPitchLight = Svg::load(asset::plugin(pluginInstance, "res/FormulaPitch.svg"));
-		mPitchDark = Svg::load(asset::plugin(pluginInstance, "res/FormulaPitch-dark.svg"));
-		mFreqLight = Svg::load(asset::plugin(pluginInstance, "res/FormulaFreq.svg"));
-		mFreqDark = Svg::load(asset::plugin(pluginInstance, "res/FormulaFreq-dark.svg"));
-
-		mFb = new FramebufferWidget;
-		mSvg = new SvgWidget;
-		mSvg->setSvg(settings::preferDarkPanels ? mPitchDark : mPitchLight);
-		mFb->addChild(mSvg);
-		addChild(mFb);
-		box.size = mSvg->box.size;
-		mFb->box.size = box.size;
-	}
-
-	void setModule(XLimitJIAutotuner* module) {
-		mModule = module;
-		mInitialized = false;
-		mFb->setDirty();
-	}
-
-	void step() override {
-		bool isDark = XLimitJIAutotuner::resolveDarkTheme(mModule);
-		bool freqSpace = mModule ? (mModule->getTuningSpace() == 1.f) : false;
-
-		if (!mInitialized || isDark != mLastDark || freqSpace != mLastFreqSpace) {
-			std::shared_ptr<Svg> target = freqSpace
-				? (isDark ? mFreqDark : mFreqLight)
-				: (isDark ? mPitchDark : mPitchLight);
-			mSvg->setSvg(target);
-			mFb->setDirty();
-			mLastDark = isDark;
-			mLastFreqSpace = freqSpace;
-			mInitialized = true;
-		}
-		Widget::step();
-	}
-};
-
 struct AutotunerPanel : SvgPanel {
 	XLimitJIAutotuner* mModule = nullptr;
 	std::shared_ptr<Svg> mLightSvg;
@@ -1533,6 +1478,285 @@ struct AutotunerPort : SvgPort {
 };
 
 
+struct OledPillHelper {
+	static void drawSlot(NVGcontext* vg, float x, float y, float w, float h, bool isDark) {
+		const float r = mm2px(0.85f);
+
+		nvgBeginPath(vg);
+		nvgRoundedRect(vg, x, y, w, h, r);
+		nvgFillColor(vg, isDark ? nvgRGB(10, 3, 19) : nvgRGB(16, 18, 25));
+		nvgFill(vg);
+
+		nvgBeginPath(vg);
+		nvgRoundedRect(vg, x + 0.4f, y + 0.4f, w - 0.8f, h - 0.8f, r);
+		nvgStrokeColor(vg, isDark ? nvgRGBA(170, 0, 255, 110) : nvgRGBA(0, 0, 0, 175));
+		nvgStrokeWidth(vg, 0.75f);
+		nvgStroke(vg);
+	}
+
+	static void drawCenteredText(NVGcontext* vg, int fontHandle, float cx, float cy, const char* text, float fontSize, NVGcolor color) {
+		nvgFontFaceId(vg, fontHandle);
+		nvgFontSize(vg, fontSize);
+		nvgTextLetterSpacing(vg, 0.15f);
+		nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+		nvgFillColor(vg, color);
+		nvgText(vg, cx, cy + 0.5f, text, nullptr);
+	}
+};
+
+struct RowReadoutsBezel : Widget {
+	bool mIsDark = true;
+
+	void draw(const DrawArgs& args) override {
+		const float pillH = mm2px(6.2f);
+		const float ratioX = mm2px(32.0f - 31.5f);
+		const float ratioW = mm2px(14.8f);
+		const float rangeX = mm2px(67.8f - 31.5f);
+		const float rangeW = mm2px(16.5f);
+
+		for (int i = 0; i < XLimitJIAutotuner::NUM_GENERATORS; i++) {
+			float cy = mm2px((26.0f + i * 9.0f) - 21.5f);
+			float y = cy - pillH * 0.5f;
+			OledPillHelper::drawSlot(args.vg, ratioX, y, ratioW, pillH, mIsDark);
+			OledPillHelper::drawSlot(args.vg, rangeX, y, rangeW, pillH, mIsDark);
+		}
+	}
+};
+
+struct RowReadoutsText : Widget {
+	bool mIsDark = true;
+	bool mHasModule = false;
+	std::array<int, XLimitJIAutotuner::NUM_GENERATORS> mH{{ 2, 3, 5, 7, 11, 13, 17, 19 }};
+	std::array<int, XLimitJIAutotuner::NUM_GENERATORS> mS{{ 1, 1, 1, 1, 1, 1, 1, 1 }};
+	std::array<int, XLimitJIAutotuner::NUM_GENERATORS> mLB{{ 0, 0, 0, 0, 0, 0, 0, 0 }};
+	std::array<int, XLimitJIAutotuner::NUM_GENERATORS> mUB{{ 0, 0, 0, 0, 0, 0, 0, 0 }};
+
+	void draw(const DrawArgs& args) override {
+		std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+		if (!font) {
+			return;
+		}
+
+		const float ratioCx = mm2px((32.0f + 14.8f * 0.5f) - 31.5f);
+		const float rangeCx = mm2px((67.8f + 16.5f * 0.5f) - 31.5f);
+
+		const NVGcolor activeRatioCol = mIsDark ? nvgRGBA(242, 230, 255, 242) : nvgRGBA(232, 242, 255, 242);
+		const NVGcolor activeRangeCol = mIsDark ? nvgRGBA(212, 184, 255, 238) : nvgRGBA(190, 222, 255, 238);
+		const NVGcolor dimCol = mIsDark ? nvgRGBA(195, 165, 235, mHasModule ? 76 : 130)
+			: nvgRGBA(180, 198, 225, mHasModule ? 76 : 130);
+		const NVGcolor errCol = nvgRGBA(255, 92, 112, 245);
+
+		char buf[24];
+		for (int i = 0; i < XLimitJIAutotuner::NUM_GENERATORS; i++) {
+			float cy = mm2px((26.0f + i * 9.0f) - 21.5f);
+			bool invalid = mLB[i] > mUB[i];
+			bool active = !invalid && (mLB[i] != 0 || mUB[i] != 0);
+
+			int ratioLen = std::snprintf(buf, sizeof(buf), "%d/%d", mH[i], mS[i]);
+			float ratioSize = (ratioLen <= 5) ? 11.2f : (ratioLen <= 7 ? 9.6f : 8.0f);
+			NVGcolor ratioCol = active ? activeRatioCol : (invalid ? errCol : dimCol);
+			OledPillHelper::drawCenteredText(args.vg, font->handle, ratioCx, cy, buf, ratioSize, ratioCol);
+
+			int rangeLen = std::snprintf(buf, sizeof(buf), "%d..%d", mLB[i], mUB[i]);
+			float rangeSize = (rangeLen <= 5) ? 11.2f : (rangeLen == 6 ? 10.2f : 9.2f);
+			NVGcolor rangeCol = invalid ? errCol : (active ? activeRangeCol : dimCol);
+			OledPillHelper::drawCenteredText(args.vg, font->handle, rangeCx, cy, buf, rangeSize, rangeCol);
+		}
+	}
+};
+
+struct RowReadoutsDisplay : Widget {
+	XLimitJIAutotuner* mModule = nullptr;
+	FramebufferWidget* mBezelFb = nullptr;
+	RowReadoutsBezel* mBezelWidget = nullptr;
+	LightFramebufferWidget* mTextFb = nullptr;
+	RowReadoutsText* mTextWidget = nullptr;
+
+	bool mInitialized = false;
+	bool mLastDark = true;
+	std::array<int, XLimitJIAutotuner::NUM_GENERATORS * 4> mLastVals{};
+
+	RowReadoutsDisplay() {
+		box.size = mm2px(Vec(54.0f, 72.0f));
+
+		mBezelFb = new FramebufferWidget;
+		mBezelWidget = new RowReadoutsBezel;
+		mBezelFb->box.size = box.size;
+		mBezelWidget->box.size = box.size;
+		mBezelFb->addChild(mBezelWidget);
+		addChild(mBezelFb);
+
+		mTextFb = new LightFramebufferWidget;
+		mTextWidget = new RowReadoutsText;
+		mTextFb->box.size = box.size;
+		mTextWidget->box.size = box.size;
+		mTextFb->addChild(mTextWidget);
+		addChild(mTextFb);
+	}
+
+	void setModule(XLimitJIAutotuner* module) {
+		mModule = module;
+		mTextWidget->mHasModule = (module != nullptr);
+		mInitialized = false;
+		mBezelFb->setDirty();
+		mTextFb->setDirty();
+	}
+
+	void step() override {
+		bool isDark = XLimitJIAutotuner::resolveDarkTheme(mModule);
+		bool themeChanged = !mInitialized || (isDark != mLastDark);
+		if (themeChanged) {
+			mBezelWidget->mIsDark = isDark;
+			mBezelFb->setDirty();
+		}
+
+		bool textDirty = themeChanged;
+		if (mModule) {
+			for (int i = 0; i < XLimitJIAutotuner::NUM_GENERATORS; i++) {
+				int h = static_cast<int>(std::round(mModule->params[XLimitJIAutotuner::H0_PARAM + i].getValue()));
+				int s = static_cast<int>(std::round(mModule->params[XLimitJIAutotuner::S0_PARAM + i].getValue()));
+				int lb = static_cast<int>(std::round(mModule->params[XLimitJIAutotuner::LB0_PARAM + i].getValue()));
+				int ub = static_cast<int>(std::round(mModule->params[XLimitJIAutotuner::UB0_PARAM + i].getValue()));
+				if (h != mLastVals[i] || s != mLastVals[8 + i] || lb != mLastVals[16 + i] || ub != mLastVals[24 + i]) {
+					mLastVals[i] = h;
+					mLastVals[8 + i] = s;
+					mLastVals[16 + i] = lb;
+					mLastVals[24 + i] = ub;
+					mTextWidget->mH[i] = h;
+					mTextWidget->mS[i] = s;
+					mTextWidget->mLB[i] = lb;
+					mTextWidget->mUB[i] = ub;
+					textDirty = true;
+				}
+			}
+		}
+
+		if (textDirty) {
+			mTextWidget->mIsDark = isDark;
+			mTextFb->setDirty();
+		}
+
+		mLastDark = isDark;
+		mInitialized = true;
+		Widget::step();
+	}
+};
+
+struct ModeReadoutsBezel : Widget {
+	bool mIsDark = true;
+
+	void draw(const DrawArgs& args) override {
+		const float pillW = mm2px(13.5f);
+		const float pillH = mm2px(6.2f);
+		const float x = mm2px(0.2f);
+		OledPillHelper::drawSlot(args.vg, x, mm2px(104.5f - 100.5f) - pillH * 0.5f, pillW, pillH, mIsDark);
+		OledPillHelper::drawSlot(args.vg, x, mm2px(117.2f - 100.5f) - pillH * 0.5f, pillW, pillH, mIsDark);
+	}
+};
+
+struct ModeReadoutsText : Widget {
+	bool mIsDark = true;
+	bool mGuessOn = true;
+	bool mRemapOn = false;
+	int mGuessCents = 50;
+	int mRemapKeys = 12;
+
+	void draw(const DrawArgs& args) override {
+		std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+		if (!font) {
+			return;
+		}
+
+		const float cx = mm2px(0.2f + 13.5f * 0.5f);
+		const float guessCy = mm2px(104.5f - 100.5f);
+		const float remapCy = mm2px(117.2f - 100.5f);
+
+		const NVGcolor onCol = mIsDark ? nvgRGBA(242, 230, 255, 242) : nvgRGBA(232, 242, 255, 242);
+		const NVGcolor offCol = mIsDark ? nvgRGBA(195, 165, 235, 80) : nvgRGBA(180, 198, 225, 80);
+
+		char buf[24];
+		int gLen = std::snprintf(buf, sizeof(buf), "\xC2\xB1%dc", mGuessCents);
+		float gSize = (gLen <= 5) ? 10.8f : 9.6f;
+		OledPillHelper::drawCenteredText(args.vg, font->handle, cx, guessCy, buf, gSize, mGuessOn ? onCol : offCol);
+
+		std::snprintf(buf, sizeof(buf), "%d/o", mRemapKeys);
+		OledPillHelper::drawCenteredText(args.vg, font->handle, cx, remapCy, buf, 10.8f, mRemapOn ? onCol : offCol);
+	}
+};
+
+struct ModeReadoutsDisplay : Widget {
+	XLimitJIAutotuner* mModule = nullptr;
+	FramebufferWidget* mBezelFb = nullptr;
+	ModeReadoutsBezel* mBezelWidget = nullptr;
+	LightFramebufferWidget* mTextFb = nullptr;
+	ModeReadoutsText* mTextWidget = nullptr;
+
+	bool mInitialized = false;
+	bool mLastDark = true;
+	bool mLastGuessOn = true;
+	bool mLastRemapOn = false;
+	int mLastGuessCents = -1;
+	int mLastRemapKeys = -1;
+
+	ModeReadoutsDisplay() {
+		box.size = mm2px(Vec(14.0f, 21.0f));
+
+		mBezelFb = new FramebufferWidget;
+		mBezelWidget = new ModeReadoutsBezel;
+		mBezelFb->box.size = box.size;
+		mBezelWidget->box.size = box.size;
+		mBezelFb->addChild(mBezelWidget);
+		addChild(mBezelFb);
+
+		mTextFb = new LightFramebufferWidget;
+		mTextWidget = new ModeReadoutsText;
+		mTextFb->box.size = box.size;
+		mTextWidget->box.size = box.size;
+		mTextFb->addChild(mTextWidget);
+		addChild(mTextFb);
+	}
+
+	void setModule(XLimitJIAutotuner* module) {
+		mModule = module;
+		mInitialized = false;
+		mBezelFb->setDirty();
+		mTextFb->setDirty();
+	}
+
+	void step() override {
+		bool isDark = XLimitJIAutotuner::resolveDarkTheme(mModule);
+		bool themeChanged = !mInitialized || (isDark != mLastDark);
+		if (themeChanged) {
+			mBezelWidget->mIsDark = isDark;
+			mBezelFb->setDirty();
+		}
+
+		bool guessOn = mModule ? (mModule->params[XLimitJIAutotuner::GUESS_PARAM].getValue() == 1.f) : true;
+		bool remapOn = mModule ? (mModule->params[XLimitJIAutotuner::REMAP_PARAM].getValue() == 1.f) : false;
+		int guessCents = mModule ? static_cast<int>(std::round(mModule->params[XLimitJIAutotuner::GUESSBOUND_PARAM].getValue())) : 50;
+		int remapKeys = mModule ? static_cast<int>(std::round(mModule->params[XLimitJIAutotuner::REMAPKEYS_PARAM].getValue())) : 12;
+
+		if (themeChanged || guessOn != mLastGuessOn || remapOn != mLastRemapOn
+			|| guessCents != mLastGuessCents || remapKeys != mLastRemapKeys) {
+			mTextWidget->mIsDark = isDark;
+			mTextWidget->mGuessOn = guessOn;
+			mTextWidget->mRemapOn = remapOn;
+			mTextWidget->mGuessCents = guessCents;
+			mTextWidget->mRemapKeys = remapKeys;
+			mTextFb->setDirty();
+			mLastGuessOn = guessOn;
+			mLastRemapOn = remapOn;
+			mLastGuessCents = guessCents;
+			mLastRemapKeys = remapKeys;
+		}
+
+		mLastDark = isDark;
+		mInitialized = true;
+		Widget::step();
+	}
+};
+
+
 struct XLimitJIAutotunerWidget : ModuleWidget {
 	XLimitJIAutotunerWidget(XLimitJIAutotuner* module) {
 		setModule(module);
@@ -1548,40 +1772,43 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		addThemedScrew(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH));
 		addThemedScrew(Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH));
 
+		RowReadoutsDisplay* rowReadouts = createWidget<RowReadoutsDisplay>(mm2px(Vec(31.5f, 21.5f)));
+		rowReadouts->setModule(module);
+		addChild(rowReadouts);
+
+		ModeReadoutsDisplay* modeReadouts = createWidget<ModeReadoutsDisplay>(mm2px(Vec(60.0f, 100.5f)));
+		modeReadouts->setModule(module);
+		addChild(modeReadouts);
+
 		for (int i = 0; i < XLimitJIAutotuner::NUM_GENERATORS; i++) {
-			float y = 35.133f + i * 7.f;
-			addParam(createParamCentered<Trimpot>(mm2px(Vec(17.273f, y)), module, XLimitJIAutotuner::H0_PARAM + i));
-			addParam(createParamCentered<Trimpot>(mm2px(Vec(27.273f, y)), module, XLimitJIAutotuner::S0_PARAM + i));
-			addParam(createParamCentered<Trimpot>(mm2px(Vec(51.273f, y)), module, XLimitJIAutotuner::LB0_PARAM + i));
-			addParam(createParamCentered<Trimpot>(mm2px(Vec(61.273f, y)), module, XLimitJIAutotuner::UB0_PARAM + i));
-			addChild(createLightCentered<MediumLight<RedLight>>(mm2px(Vec(74.232f, y)), module, XLimitJIAutotuner::BOUNDS0_LIGHT + i));
+			float y = 26.0f + i * 9.0f;
+			addParam(createParamCentered<Trimpot>(mm2px(Vec(17.5f, y)), module, XLimitJIAutotuner::H0_PARAM + i));
+			addParam(createParamCentered<Trimpot>(mm2px(Vec(27.5f, y)), module, XLimitJIAutotuner::S0_PARAM + i));
+			addParam(createParamCentered<Trimpot>(mm2px(Vec(53.0f, y)), module, XLimitJIAutotuner::LB0_PARAM + i));
+			addParam(createParamCentered<Trimpot>(mm2px(Vec(63.0f, y)), module, XLimitJIAutotuner::UB0_PARAM + i));
+			addChild(createLightCentered<MediumLight<RedLight>>(mm2px(Vec(89.2f, y)), module, XLimitJIAutotuner::BOUNDS0_LIGHT + i));
 		}
 
-		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(13.6305f, 106.7995f)), module, XLimitJIAutotuner::VIN_INPUT));
-		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(30.8965f, 106.7995f)), module, XLimitJIAutotuner::ROOT_INPUT));
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(13.5f, 111.5f)), module, XLimitJIAutotuner::VIN_INPUT));
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(30.5f, 111.5f)), module, XLimitJIAutotuner::ROOT_INPUT));
 
-		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(126.659f, 106.7995f)), module, XLimitJIAutotuner::VOUT_OUTPUT));
+		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(84.5f, 111.5f)), module, XLimitJIAutotuner::VOUT_OUTPUT));
 
-		addChild(createLightCentered<MediumLight<RedLight>>(mm2px(Vec(74.232f, 17.133f)), module, XLimitJIAutotuner::MONZO_LIGHT));
+		addChild(createLightCentered<MediumLight<RedLight>>(mm2px(Vec(89.2f, 14.5f)), module, XLimitJIAutotuner::MONZO_LIGHT));
 
-		TuningCircle* myWidget = createWidget<TuningCircle>(mm2px(Vec(80.0f, 31.5f)));
-		myWidget->setSize(mm2px(Vec(56.5f, 56.5f)));
+		TuningCircle* myWidget = createWidget<TuningCircle>(mm2px(Vec(96.2f, 21.5f)));
+		myWidget->setSize(mm2px(Vec(72.0f, 72.0f)));
 		myWidget->setModule(module);
 		addChild(myWidget);
 
-		FormulaDisplay* formulaWidget = createWidget<FormulaDisplay>(mm2px(Vec(62.87f, 103.44f)));
-		formulaWidget->setModule(module);
-		addChild(formulaWidget);
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(45.5f, 117.2f)), module, XLimitJIAutotuner::REMAP_PARAM, XLimitJIAutotuner::REMAP_LIGHT));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(55.5f, 117.2f)), module, XLimitJIAutotuner::REMAPKEYS_PARAM));
 
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(45.6325, 115.1325)), module, XLimitJIAutotuner::REMAP_PARAM, XLimitJIAutotuner::REMAP_LIGHT));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(55.6325, 115.1325)), module, XLimitJIAutotuner::REMAPKEYS_PARAM));
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(45.5f, 104.5f)), module, XLimitJIAutotuner::GUESS_PARAM, XLimitJIAutotuner::GUESS_LIGHT));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(55.5f, 104.5f)), module, XLimitJIAutotuner::GUESSBOUND_PARAM));
 
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(45.6325, 99.6325)), module, XLimitJIAutotuner::GUESS_PARAM, XLimitJIAutotuner::GUESS_LIGHT));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(55.6325, 99.6325)), module, XLimitJIAutotuner::GUESSBOUND_PARAM));
-		//addParam(createLightParamCentered<VCVLightLatch<SmallSimpleLight<WhiteLight>>>(mm2px(Vec(49.1325, 99.6325)), module, XLimitJIAutotuner::EUCLID_PARAM, XLimitJIAutotuner::EUCLID_LIGHT));
-
-		addParam(createLightParamCentered<VCVLightLatch<SmallSimpleLight<WhiteLight>>>(mm2px(Vec(132.5, 35.133)), module, XLimitJIAutotuner::SPACE_PARAM, XLimitJIAutotuner::SPACE_LIGHT));
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(108.25, 59.75)), module, XLimitJIAutotuner::IMAGE_PARAM, XLimitJIAutotuner::IMAGE_LIGHT));
+		addParam(createLightParamCentered<VCVLightLatch<SmallSimpleLight<WhiteLight>>>(mm2px(Vec(163.8f, 25.9f)), module, XLimitJIAutotuner::SPACE_PARAM, XLimitJIAutotuner::SPACE_LIGHT));
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(132.2f, 57.5f)), module, XLimitJIAutotuner::IMAGE_PARAM, XLimitJIAutotuner::IMAGE_LIGHT));
 	}
 
 	void appendContextMenu(Menu* menu) override {
