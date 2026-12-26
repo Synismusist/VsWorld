@@ -8,6 +8,4 @@ using namespace rack;
 extern Plugin* pluginInstance;
 
 // Declare each Model, defined in each module source file
- extern Model* modelXLimitJIVCO;
- extern Model* modelXLimitJIAutotuner;
- extern Model* modelXLimitJIAutotuner2;
+extern Model* modelXLimitJIAutotuner;

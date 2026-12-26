@@ -1,139 +1,127 @@
 # V's World
-Plugin for VCV Rack.
+
+Plugin for VCV Rack 2.
 
 # Manual
 
 ## X-Limit JI Autotuner
-This module tunes voltages into just intonation based on the voltage given in the first channel of a polyphonic cable.
-For this it uses a precalculated list of voltages and picks the closest value to given input voltages.
 
-The math needed to understand the module is the following:
+**X-Limit JI Autotuner** is a polyphonic just intonation quantizer and tuner that snaps incoming 1V/Oct pitches to a customizable just intonation lattice (monzo space) relative to a dedicated `Root` voltage.
 
-> Let $f_0$ be the starting frequency from which an allowed frequency $f$ can be derived by:
-> 
-> $f = f_0 \cdot 2^{x_0} \cdot 3^{x_1} \cdot 5^{x_2} \cdot 7^{x_3} \cdot 11^{x_4} \cdot 13^{x_5} \cdot 17^{x_6} \cdot 19^{x_7}$
->    
-> Getting from frequency to voltage:
->
-> $v = log_2(f / 261.625)$
->
-> Which leads to the final expression:
->
-> $v = v_0 + {x_0} \cdot log_2(2) + {x_1} \cdot log_2(3) + {x_2} \cdot log_2(5) + {x_3} \cdot log_2(7) + {x_4} \cdot log_2(11) + {x_5} \cdot log_2(13) + {x_6} \cdot log_2(17) + {x_7} \cdot log_2(19) $
->
-> $v_0$ and $v$ are given by the voltage in the first and $i$ th input channel.
-> The vector $\vec{x} = (x_0, x_1, x_2, ...)$ is called monzo.
+### Mathematics
 
-The module calculates a list of allowed voltages given by the "Monzo range" knob values in the module. 
-Each "Monzo" knob specifies the range of values $[-n_x, +n_x]$ for its corresponding prime number.
-The list will be recalculated when a knob is turned, which can lead to high CPU load for large lists.
-The module will stop working and a red light will show up, if the list gets too large.
+The tuning system is generated from up to 8 rational intervals $\frac{a_n}{b_n}$ (with $a_n, b_n \in [1, 1024]$) raised to integer exponents $x_n \in [x_{\min,n}, x_{\max,n}]$.
 
-The circle in the middle is the tuning circle (see image).
-The outer lines show the allowed tunings within an octave.
-The inner lines show the output tunings over all octaves.
+- **Frequency space:**
 
-The module allows for dynamic and static just intonation (see patch examples).
-Dynamic just intonation is done by default.
-Static just intonation can be achieved by inserting the voltage of the basekey into the first channel of the polyphonic input.
-This module needs polyphonic input to work properly, since the first channel is always passed through.
-Only the other channels are just intonated based on the first channel.
+$$f_{\text{in}} \approx f_{\text{out}} = f_0 \cdot \prod_{n=0}^{7} \left(\frac{a_n}{b_n}\right)^{x_n}$$
 
-For more information, check out this article from Felix Roos: https://loophole-letters.vercel.app/5limit-just-intonation
-Many presets are built from the lists in the article.
+- **Pitch space (1V/Oct):**
 
-## X-Limit JI Autotuner 2
-The Autotuner 2 module is an extension of the first module with more freedom and features. 
+$$V_{\text{in}} \approx V_{\text{out}} = V_0 + \sum_{n=0}^{7} x_n \cdot \log_2\left(\frac{a_n}{b_n}\right)$$
+
+Where $V_0$ is the voltage at the **Root** input (defaults to `0 V` / C4 when disconnected), $V_{\text{in}}$ is each polyphonic channel of the **V/Oct** input, and the exponent vector $\vec{x} = (x_0, x_1, \dots, x_7)$ is called a *monzo*.
+
+### Inputs & Outputs
+
+- **In — V/Oct**: Monophonic or polyphonic 1V/Oct pitch input to be quantized.
+- **In — Root**: 1V/Oct reference root voltage ($V_0$). Leave disconnected (`0 V` / C4) or feed a fixed pitch for **static just intonation**, or modulate it with a bassline / chord root for **dynamic just intonation**.
+- **Out — V/Oct**: Quantized 1V/Oct output (matching the channel count of `V/Oct`).
+
+### Parameters & Modes
+
+- **Harmonics (`a_n`, `b_n`)**: Numerator (*Harmonic*) and denominator (*Subharmonic*) for each of the 8 generators (`1..1024`). Default generators are the first 8 primes (`2, 3, 5, 7, 11, 13, 17, 19`).
+- **Monzo Range (`x_min`, `x_max`)**: Lower and upper exponent bounds (`-30..30`) for each generator.
+  - Row LEDs light up red if `x_min > x_max`.
+  - The top **Monzo** LED (and all row LEDs) light up red if the total number of generated monzos exceeds the limit (`1,000,000`).
+- **Default mode** (*Guess* and *Remap* both off): Quantizes each input pitch to the closest available pitch in the generated tuning list.
+- **Guess**: Searches within the configured `±cents` window (`1..150 cents`) around each input pitch and picks the monzo with the smallest **Tenney harmonic distance** to the root.
+- **Remap**: Maps incoming keyboard steps (`1..100 keys/octave`) sequentially onto the sorted scale steps around `0 V`, making non-12-tone scales directly playable from a standard MIDI keyboard. *(Mutually exclusive with Guess.)*
+
+### Tuning Circle Display
+
+The OLED display visualizes the generated tuning system and currently active voices:
+
+- **Outer ring**: Allowed pitches in the scale.
+- **Inner ring**: Active quantized voices from the polyphonic input.
+- **Top-right button (`PITCH` / `FREQ`)**: Switches between logarithmic **Pitch space** and linear **Frequency space** (also updates the panel formula dynamically).
+- **Center button (`1 OCT` / `3 OCT`)**: Switches between the 1-octave **Circle** view and the 3-octave **Spiral** view.
+- **Corner HUD**: Displays the active space (`PITCH`/`FREQ`), octave mode (`1 OCT`/`3 OCT`), and number of visible scale steps.
+
+### Panel Theme
+
+Right-click the module and open **Panel theme** to choose between:
+
+- **Follow Rack (default)** — follows VCV Rack's *View → Use dark panels if available* setting
+- **Dark**
+- **Light**
+
+---
 
 ### How to build a tuning system
-Lets try to build the most simple tuning system: the pythagorean tuning system.
-The pythagorean tuning system builds its frequencies with the following formula: $f = f_0 \cdot \frac{3^p}{2^q}$ , where $p,q$ are natural numbers.
-This means we need the Harmonics 2 and 3, with bounds $0 <= p < \inf$ and $0 <= q < \inf$. Since we cant handle infinities let's choose 18 and 12 as upper bounds to fill the first octaves with notes.
-This corresponds to the following parameters and their tuning circle:
 
-| $a_n$ | $b_n$ | $x_{min}$ | $x_{max}$ |
-|----------|----------|----------| --|
-| 1 | 2  | 0  | 18 |
-| 3 | 1 | 0  | 12  |
+Let's build the simplest tuning system: the **Pythagorean tuning system**.
+It constructs frequencies via $f = f_0 \cdot \frac{3^p}{2^q}$ with natural numbers $p, q$.
+Since we need finite bounds, let's choose `18` and `12` to cover the first octaves:
 
-OR
+| $a_n$ | $b_n$ | $x_{\min}$ | $x_{\max}$ |
+| --- | --- | --- | --- |
+| 1 | 2 | 0 | 18 |
+| 3 | 1 | 0 | 12 |
 
-| $a_n$ | $b_n$ | $x_{min}$ | $x_{max}$ |
-|----------|----------|----------| --|
-| 2       | 1  | -18  | 0 |
-| 3 | 1 | 0  | 12  |
+or equivalently:
 
-![image](https://github.com/user-attachments/assets/24e4c99b-1fb0-4e48-a44b-fdb679580055)
+| $a_n$ | $b_n$ | $x_{\min}$ | $x_{\max}$ |
+| --- | --- | --- | --- |
+| 2 | 1 | -18 | 0 |
+| 3 | 1 | 0 | 12 |
 
+![Pythagorean tuning circle](https://github.com/user-attachments/assets/24e4c99b-1fb0-4e48-a44b-fdb6795b852a)
 
-We have now built the pythagorean tuning system, where the upper octaves of the root note are pitch shifted by the pythagorean comma (difference between white line and red line in upper image of the tuning circle). To fix this, we can allow going up octaves by changing the bounds for the second harmonic:
+In this system, upper octaves of the root note are pitch-shifted by the Pythagorean comma (visible as the gap between the white and red lines above). To include pure upper octaves, extend the upper bound of harmonic `2`:
 
-| $a_n$ | $b_n$ | $x_{min}$ | $x_{max}$ |
-|----------|----------|----------| --|
-| 2       | 1  | -18  | 2 |
-| 3 | 1 | 0  | 12  |
+| $a_n$ | $b_n$ | $x_{\min}$ | $x_{\max}$ |
+| --- | --- | --- | --- |
+| 2 | 1 | -18 | 2 |
+| 3 | 1 | 0 | 12 |
 
-![image](https://github.com/user-attachments/assets/101cca82-7ad5-4260-81bf-945ee07f0f4c)
+![Octavated Pythagorean tuning circle](https://github.com/user-attachments/assets/101cca82-7ad5-4260-81bf-945ee07f0f4c)
 
-So, we are able to build full-octavated and half-octavated tuning systems. For non-octavated tuning systems we must dismiss the second harmonic at all, leading to more complicated systems.
-Instead of octavating, we can also shift the starting point of the pythagorean comma up and down. The following examples shift it down by 1 octave, once by reassigning bounds and once by directly shifting:
+This lets you build full-octavated, half-octavated, or non-octavated tuning systems (by omitting harmonic `2`).
+You can also shift the Pythagorean comma down by 1 octave by shifting the bounds of harmonic `2`:
 
-| $a_n$ | $b_n$ | $x_{min}$ | $x_{max}$ |
-|----------|----------|----------| --|
-| 2       | 1  | -19  | -1 |
-| 3 | 1 | 0  | 12  |
+| $a_n$ | $b_n$ | $x_{\min}$ | $x_{\max}$ |
+| --- | --- | --- | --- |
+| 2 | 1 | -19 | -1 |
+| 3 | 1 | 0 | 12 |
 
-OR
+![Shifted Pythagorean tuning circle](https://github.com/user-attachments/assets/d2eaa3fd-f0d4-43b3-a7c9-d1ccaff7b03b)
 
-| $a_n$ | $b_n$ | $s_n$ | $x_{min}$ | $x_{max}$ |
-|----------|----------|-----|-----| --|
-| 2       | 1 | -1 | -18  | 0 |
-| 3 | 1 | 0 | 0  | 12  |
+Every tuning system also has a **subharmonic** dual, generated by $f = f_0 \cdot \frac{2^q}{3^p} = f_0 \cdot \frac{3^{-p}}{2^{-q}}$. Flip the bounds $[x_{\min}, x_{\max}] \rightarrow [-x_{\max}, -x_{\min}]$ or swap $[a_n, b_n] \rightarrow [b_n, a_n]$:
 
-![image](https://github.com/user-attachments/assets/d2eaa3fd-f0d4-43b3-a7c9-d1ccaff7b03b)
+| $a_n$ | $b_n$ | $x_{\min}$ | $x_{\max}$ |
+| --- | --- | --- | --- |
+| 2 | 1 | 0 | 18 |
+| 3 | 1 | -12 | 0 |
 
-Any tuning system also has a subharmonic side which can be acessed by switching the harmonics. The subharmonic pythagorean tuning system then uses the following formula to generate frequencies: $f = f_0 \cdot \frac{2^{q}}{3^{p}} = f_0 \cdot \frac{3^{-p}}{2^{-q}}$. This means we just have to switch the bounds $[x_{min},x_{max}] \rightarrow [-x_{max}, -x_{min}]$ or switch the harmonics $[a_n,b_n]\rightarrow [b_n,a_n]$ to get to our new system, which leads to the following parameters:
+or equivalently:
 
-| $a_n$ | $b_n$ | $x_{min}$ | $x_{max}$ |
-|----------|----------|----------| --|
-| 2       | 1  | 0  | 18 |
-| 3 | 1 | -12  | 0  |
+| $a_n$ | $b_n$ | $x_{\min}$ | $x_{\max}$ |
+| --- | --- | --- | --- |
+| 1 | 2 | -18 | 0 |
+| 1 | 3 | 0 | 12 |
 
-OR
+![Subharmonic Pythagorean tuning circle](https://github.com/user-attachments/assets/fa92c275-e448-427d-adab-4a5f17c7dd97)
 
-| $a_n$ | $b_n$ | $x_{min}$ | $x_{max}$ |
-|----------|----------|----------| --|
-| 1 | 2 | -18  | 0 |
-| 1 | 3 | 0  | 12  |
+All of these subsystems can be combined into a single unified Pythagorean lattice:
 
-![image](https://github.com/user-attachments/assets/fa92c275-e448-427d-adab-4a5f17c7dd97)
+| $a_n$ | $b_n$ | $x_{\min}$ | $x_{\max}$ |
+| --- | --- | --- | --- |
+| 2 | 1 | -18 | 18 |
+| 3 | 1 | -12 | 12 |
 
-The pythagorean comma now appears when going down octaves instead of up. How to fix this should be clear by now.
-All of these special pyhtagorean tuning system can be combined into a unified tuning system, where all subsystem can be found:
+![Unified Pythagorean tuning circle](https://github.com/user-attachments/assets/70f0b208-404e-4fea-846d-05e76093e9d8)
 
-| $a_n$ | $b_n$ | $x_{min}$ | $x_{max}$ |
-|----------|----------|----------| --|
-| 2 | 1 | -18  | 18 |
-| 3 | 1 | -12  | 12 |
+### Further Reading
 
-![image](https://github.com/user-attachments/assets/70f0b208-404e-4fea-846d-05e76093e9d8)
-
-
-
-## X-Limit JI VCO
-VCO for the X-Limit JI Autotuner modules with a wavetable VCO to reduce floating point inaccuracies for minimal beating.
-
-# Images
-Light | Dark
-:-------------------------:|:-------------------------:
-![image](https://github.com/user-attachments/assets/01bec857-770c-4400-bad2-4a0b1ce062de) | ![image](https://github.com/user-attachments/assets/eec7b422-13fc-4270-b9ed-3976062abaca)
-![image](https://github.com/user-attachments/assets/4cffd61c-d0e5-4cb2-bbae-cd3f695b852a) | ![image](https://github.com/user-attachments/assets/975297ee-607d-40c6-9e3a-e69d0d4e643e)
-![image](https://github.com/user-attachments/assets/a52b8812-b058-4591-9617-433d74923c83) | ![image](https://github.com/user-attachments/assets/e980ce36-bba0-4941-8215-fb5a7951c1b2)
-
-
-# Patch examples
-## Static just intonation (left channel) vs Dynamic just intonation (right channel)
-
-![image](https://github.com/user-attachments/assets/40f583b1-b0d4-41f8-8336-584b8bd0d0a5)
-
-
+For more background on 5-limit and X-limit just intonation, check out this article by Felix Roos: https://loophole-letters.vercel.app/5limit-just-intonation — several of the included presets are inspired by the scales in that article.

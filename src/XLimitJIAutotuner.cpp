@@ -1,305 +1,932 @@
 #include "plugin.hpp"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <mutex>
 #include <vector>
 
 struct XLimitJIAutotuner : Module {
+
+	static constexpr int NUM_GENERATORS = 8;
+	static constexpr int MAX_PRIMES_PER_GEN = 8;
+	static constexpr int MAX_UNIQUE_PRIMES = NUM_GENERATORS * MAX_PRIMES_PER_GEN;
+	static constexpr int64_t VOLTAGELISTLIMIT = 1000000;
+	static constexpr int PARAM_CHECK_DIV = 32;
+
 	enum ParamId {
-		POW2_PARAM,
-		POW3_PARAM,
-		POW5_PARAM,
-		POW7_PARAM,
-		POW11_PARAM,
-		POW13_PARAM,
-		POW17_PARAM,
-		POW19_PARAM,
+		H0_PARAM,
+		H1_PARAM,
+		H2_PARAM,
+		H3_PARAM,
+		H4_PARAM,
+		H5_PARAM,
+		H6_PARAM,
+		H7_PARAM,
+
+		S0_PARAM,
+		S1_PARAM,
+		S2_PARAM,
+		S3_PARAM,
+		S4_PARAM,
+		S5_PARAM,
+		S6_PARAM,
+		S7_PARAM,
+
+		LB0_PARAM,
+		LB1_PARAM,
+		LB2_PARAM,
+		LB3_PARAM,
+		LB4_PARAM,
+		LB5_PARAM,
+		LB6_PARAM,
+		LB7_PARAM,
+
+		UB0_PARAM,
+		UB1_PARAM,
+		UB2_PARAM,
+		UB3_PARAM,
+		UB4_PARAM,
+		UB5_PARAM,
+		UB6_PARAM,
+		UB7_PARAM,
+
+		// Unused legacy Shift slots (kept to preserve ParamId indices for existing presets/patches)
+		BUT0_PARAM,
+		BUT1_PARAM,
+		BUT2_PARAM,
+		BUT3_PARAM,
+		BUT4_PARAM,
+		BUT5_PARAM,
+		BUT6_PARAM,
+		BUT7_PARAM,
+
 		REMAP_PARAM,
+		REMAPKEYS_PARAM,
+
+		GUESS_PARAM,
+		GUESSBOUND_PARAM,
+		EUCLID_PARAM,
+
+		SPACE_PARAM,
+		IMAGE_PARAM,
+
+		NONE_PARAM,
 		PARAMS_LEN
 	};
 	enum InputId {
-		VOCT_INPUT,
+		VIN_INPUT,
+		ROOT_INPUT,
 		INPUTS_LEN
 	};
 	enum OutputId {
 		VOUT_OUTPUT,
-		VOUTRES_OUTPUT,
 		OUTPUTS_LEN
 	};
 	enum LightId {
-		PATH1_LIGHT,
+		BOUNDS0_LIGHT = 0,
+		BOUNDS1_LIGHT,
+		BOUNDS2_LIGHT,
+		BOUNDS3_LIGHT,
+		BOUNDS4_LIGHT,
+		BOUNDS5_LIGHT,
+		BOUNDS6_LIGHT,
+		BOUNDS7_LIGHT,
+		MONZO_LIGHT,
+
+		REMAP_LIGHT,
+
+		GUESS_LIGHT,
+		EUCLID_LIGHT,
+
+		SPACE_LIGHT,
+		IMAGE_LIGHT,
+
 		LIGHTS_LEN
 	};
 
+	enum ProcessMode {
+		MODE_DEFAULT = 0,
+		MODE_GUESS = 1,
+		MODE_REMAP = 2
+	};
+
+	enum PanelTheme {
+		THEME_RACK = 0,
+		THEME_DARK = 1,
+		THEME_LIGHT = 2
+	};
+
+	int mPanelTheme = THEME_RACK;
+
+	struct Monzo {
+		double pitch = 0.0;
+		float tenney = 0.f;
+	};
+
+	struct ActiveDim {
+		int start = 0;
+		int size = 0;
+		double log2Val = 0.0;
+		int primeCount = 0;
+		std::array<int, MAX_PRIMES_PER_GEN> primeIdx{};
+		std::array<int, MAX_PRIMES_PER_GEN> primeExp{};
+	};
+
 	int mVoltageListZeroIdx = 0;
-	
-	std::vector<double> mVoltageList;
+
+	std::vector<Monzo> mVoltageList;
 	std::vector<float> mAngles;
-	std::vector<float> mAnglesUsed;
+	std::vector<float> mAnglesSpiral;
 
-	std::array<float, 8> mHistoricParams;
-	std::array<float, 8> mCurrParams;
+	mutable std::mutex mDisplayMutex;
+	std::atomic<uint64_t> mScaleVersion{0};
+	std::array<std::atomic<float>, PORT_MAX_CHANNELS> mAnglesUsed{};
+	std::atomic<int> mAnglesUsedCount{0};
 
-	std::array<int, 8> mVoltageSizeList;
-	int64_t mWantedVoltageListSize;
+	std::array<int, NUM_GENERATORS> mVoltageSizeList{};
+	int64_t mWantedVoltageListSize = 0;
 
-	const double log22 = std::log2(2.0);
-	const double log23 = std::log2(3.0);
-	const double log25 = std::log2(5.0);
-	const double log27 = std::log2(7.0);
-	const double log211 = std::log2(11.0);
-	const double log213 = std::log2(13.0);
-	const double log217 = std::log2(17.0);
-	const double log219 = std::log2(19.0);
-	
-	double clampD(double value, double min, double max) {
-		return (value < min) ? min : (value > max) ? max : value;
+	ParamId mHistoricRemapGuess = NONE_PARAM;
+
+	std::array<float, NUM_GENERATORS * 4> mCurrParams{};
+	std::array<float, NUM_GENERATORS * 4> mHistoricParams{};
+	bool mScaleBuilt = false;
+	bool mForceParamCheck = true;
+	dsp::ClockDivider mParamDivider;
+
+	ProcessMode mActiveMode = MODE_GUESS;
+	double mGuessBoundsOct = 50.0 / 1200.0;
+	double mRemapKeysPerOct = 12.0;
+
+	// Per-channel quantization cache to skip redundant lookups on steady voltages
+	uint64_t mCachedScaleVersion = 0;
+	int mCachedMode = -1;
+	double mCachedModeParam = -1.0;
+	float mCachedRoot = 0.f;
+	int mCachedChannels = -1;
+	std::array<float, PORT_MAX_CHANNELS> mCachedVin{};
+	std::array<float, PORT_MAX_CHANNELS> mCachedVout{};
+
+	XLimitJIAutotuner() {
+		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
+
+		static constexpr float defaultHarmonics[NUM_GENERATORS] = {
+			2.f, 3.f, 5.f, 7.f, 11.f, 13.f, 17.f, 19.f
+		};
+
+		for (int i = 0; i < NUM_GENERATORS; i++) {
+			configParam(H0_PARAM + i, 1.f, 1024.f, defaultHarmonics[i], "Harmonic");
+			paramQuantities[H0_PARAM + i]->snapEnabled = true;
+
+			configParam(S0_PARAM + i, 1.f, 1024.f, 1.f, "Subharmonic");
+			paramQuantities[S0_PARAM + i]->snapEnabled = true;
+
+			configParam(LB0_PARAM + i, -30.f, 30.f, 0.f, "Lower Bound");
+			paramQuantities[LB0_PARAM + i]->snapEnabled = true;
+
+			configParam(UB0_PARAM + i, -30.f, 30.f, 0.f, "Upper Bound");
+			paramQuantities[UB0_PARAM + i]->snapEnabled = true;
+
+			configLight(BOUNDS0_LIGHT + i, "Bounds invalid");
+			lights[BOUNDS0_LIGHT + i].setBrightness(0.f);
+		}
+
+		configSwitch(REMAP_PARAM, 0.f, 1.f, 0.f, "Remap keyboard inputs to tuning circle steps", {"No", "Yes"});
+		configParam(REMAPKEYS_PARAM, 1.f, 100.f, 12.f, "Keyboard keys per octave");
+		paramQuantities[REMAPKEYS_PARAM]->snapEnabled = true;
+
+		configSwitch(GUESS_PARAM, 0.f, 1.f, 1.f, "Guess correct pitch by choosing monzo with smallest tenney harmonic distance to root", {"No", "Yes"});
+		configParam(GUESSBOUND_PARAM, 1.f, 150.f, 50.f, "Pitch bounds for guessing in +-cents");
+		paramQuantities[GUESSBOUND_PARAM]->snapEnabled = true;
+		configSwitch(EUCLID_PARAM, 0.f, 4.f, 0.f, "Harmonic relationship to", {"Root only", "Input order", "Ascending harmonic order", "Descending harmonic order"});
+
+		configSwitch(SPACE_PARAM, 0.f, 1.f, 0.f, "Tuning steps", {"Pitch space", "Frequency space"});
+		configSwitch(IMAGE_PARAM, 0.f, 1.f, 0.f, "Tuning circle", {"Circle (1 Octave)", "Spiral (3 Octaves)"});
+
+		configLight(MONZO_LIGHT, "Monzo overfill");
+		lights[MONZO_LIGHT].setBrightness(0.f);
+
+		configInput(VIN_INPUT, "V/Oct");
+		configInput(ROOT_INPUT, "Root V/Oct");
+		configOutput(VOUT_OUTPUT, "V/Oct");
+
+		configBypass(VIN_INPUT, VOUT_OUTPUT);
+
+		mParamDivider.setDivision(PARAM_CHECK_DIV);
 	}
 
-	double modelFunD(double v, double x2, double x3, double x5 = 0.0, double x7 = 0.0, double x11 = 0.0, double x13 = 0.0, double x17 = 0.0, double x19 = 0.0) {
-		v += log22 * x2;
-		v += log23 * x3;
-		v += log25 * x5;
-		v += log27 * x7;
-		v += log211 * x11;
-		v += log213 * x13;
-		v += log217 * x17;
-		v += log219 * x19;
-		return v;
+	void onReset(const ResetEvent& e) override {
+		Module::onReset(e);
+		mForceParamCheck = true;
+		mCachedMode = -1;
 	}
 
-	void filterAngles(std::vector<double>& original, std::vector<float>& filtered, float lowerbound, float upperbound){
-		
-		// Find the range [0, 1) using binary search
-		auto lower = std::lower_bound(original.begin(), original.end(), lowerbound); // First value >= 0
-		auto upper = std::lower_bound(original.begin(), original.end(), upperbound); // First value >= 1	
-		// Copy values in range [0, 1) into the filter vector
-		filtered.clear();
-		filtered.assign(lower, upper);
+	json_t* dataToJson() override {
+		json_t* rootJ = json_object();
+		json_object_set_new(rootJ, "panelTheme", json_integer(mPanelTheme));
+		return rootJ;
 	}
 
-	int findClosestToZeroIndex(const std::vector<double>& vec) {
-		if (vec.empty()) return -1;  // Handle empty case
-	
-		// Binary search: Find the position where 0 would be inserted
-		auto it = std::lower_bound(vec.begin(), vec.end(), 0.0f);
-		
-		if (it == vec.begin()) return 0; // If 0 is before first element
-		if (it == vec.end()) return vec.size() - 1; // If 0 would be placed after last element
-		
-		// Compare previous and current elements to see which is closer to zero
-		int idx = std::distance(vec.begin(), it);
-		if (std::abs(vec[idx]) < std::abs(vec[idx - 1])) return idx;
-		else return idx - 1;
+	void dataFromJson(json_t* rootJ) override {
+		json_t* themeJ = json_object_get(rootJ, "panelTheme");
+		if (themeJ) {
+			mPanelTheme = clamp(static_cast<int>(json_integer_value(themeJ)), 0, 2);
+		}
 	}
 
-	void buildVoltageList(){
-
-		mVoltageList.resize(mWantedVoltageListSize);
-
-		auto& size2 = mVoltageSizeList[0];
-		auto& size3 = mVoltageSizeList[1];
-		auto& size5 = mVoltageSizeList[2];
-		auto& size7 = mVoltageSizeList[3];
-		auto& size11 = mVoltageSizeList[4];
-		auto& size13 = mVoltageSizeList[5];
-		auto& size17 = mVoltageSizeList[6];
-		auto& size19 = mVoltageSizeList[7];
-		
-		int pow2 = -mCurrParams[0];
-		int pow3 = -mCurrParams[1];
-		int pow5 = -mCurrParams[2];
-		int pow7 =  -mCurrParams[3];
-		int pow11 = -mCurrParams[4];
-		int pow13 = -mCurrParams[5];
-		int pow17 = -mCurrParams[6];
-		int pow19 = -mCurrParams[7];
-
-		for(int i2 = 0; i2 < size2; i2++)
-			for(int i3 = 0; i3 < size3; i3++)
-				for(int i5 = 0; i5 < size5; i5++) 
-					for(int i7 = 0; i7 < size7; i7++) 
-						for(int i11 = 0; i11 < size11; i11++) 
-							for(int i13 = 0; i13 < size13; i13++) 
-								for(int i17 = 0; i17 < size17; i17++) 
-									for(int i19 = 0; i19 < size19; i19++) {
-										int idx = i2 
-										+ i3 * size2 
-										+ i5 * size2 * size3 
-										+ i7 * size2 * size3 * size5 
-										+ i11 * size2 * size3 * size5 * size7
-										+ i13 * size2 * size3 * size5 * size7 * size11
-										+ i17 * size2 * size3 * size5 * size7 * size11 * size13
-										+ i19 * size2 * size3 * size5 * size7 * size11 * size13 * size17;
-										mVoltageList[idx] = modelFunD(0.0, pow2 + i2, pow3 + i3, pow5 + i5, pow7 + i7, pow11 + i11, pow13 + i13, pow17 + i17, pow19 + i19);
-									}
-
-		std::sort(mVoltageList.begin(), mVoltageList.end());
-
-		filterAngles(mVoltageList, mAngles, 0.f, 1.f);	
-
-		mVoltageListZeroIdx = findClosestToZeroIndex(mVoltageList);
+	bool isDarkTheme() const {
+		if (mPanelTheme == THEME_DARK)
+			return true;
+		if (mPanelTheme == THEME_LIGHT)
+			return false;
+		return settings::preferDarkPanels;
 	}
 
-	double findClosestInSorted(double target) {
-		auto& vec = mVoltageList;
-
-		auto lower = std::lower_bound(vec.begin(), vec.end(), target);
-	
-		if (lower == vec.end()) return vec.back();  // If target is beyond the last element
-		if (lower == vec.begin()) return vec.front();  // If target is before the first element
-	
-		// Compare the closest values
-		double prev = *(lower - 1);
-		double next = *lower;
-	
-		return (std::abs(prev - target) < std::abs(next - target)) ? prev : next;
-	}
-	
-	double getFractionalPart(double value) {
-		// Subtrahiere die Ganzzahl-Komponente, um die Nachkommastellen zu erhalten
-		return value - std::floor(value); // Absolutwert für negative Zahlen
-	}
-	
-	void updateCurrentParams(){
-		mCurrParams[0] = params[POW2_PARAM].getValue();
-		mCurrParams[1] = params[POW3_PARAM].getValue();
-		mCurrParams[2] = params[POW5_PARAM].getValue();
-		mCurrParams[3] = params[POW7_PARAM].getValue();
-		mCurrParams[4] = params[POW11_PARAM].getValue();
-		mCurrParams[5] = params[POW13_PARAM].getValue();
-		mCurrParams[6] = params[POW17_PARAM].getValue();
-		mCurrParams[7] = params[POW19_PARAM].getValue();
+	static bool resolveDarkTheme(const XLimitJIAutotuner* module) {
+		return module ? module->isDarkTheme() : settings::preferDarkPanels;
 	}
 
-	void updateHistoricParams(){
-		mHistoricParams = mCurrParams;
+	float getTuningSpace() {
+		return params[SPACE_PARAM].getValue();
+	}
+
+	float getCircleMode() {
+		return params[IMAGE_PARAM].getValue();
+	}
+
+	uint64_t getScaleVersion() const {
+		return mScaleVersion.load(std::memory_order_acquire);
+	}
+
+	void copyScaleAngles(std::vector<float>& angles, std::vector<float>& anglesSpiral) const {
+		std::lock_guard<std::mutex> lock(mDisplayMutex);
+		angles = mAngles;
+		anglesSpiral = mAnglesSpiral;
+	}
+
+	int copyUsedAngles(std::array<float, PORT_MAX_CHANNELS>& dst) const {
+		int count = clamp(mAnglesUsedCount.load(std::memory_order_acquire), 0, PORT_MAX_CHANNELS);
+		for (int c = 0; c < count; c++) {
+			dst[c] = mAnglesUsed[c].load(std::memory_order_relaxed);
+		}
+		return count;
+	}
+
+	static inline double clampD(double value, double minVal, double maxVal) {
+		return (value < minVal) ? minVal : (value > maxVal) ? maxVal : value;
+	}
+
+	void updateCurrentParams() {
+		for (int i = 0; i < NUM_GENERATORS; i++) {
+			mCurrParams[i] = params[H0_PARAM + i].getValue();
+			mCurrParams[8 + i] = params[S0_PARAM + i].getValue();
+			mCurrParams[16 + i] = params[LB0_PARAM + i].getValue();
+			mCurrParams[24 + i] = params[UB0_PARAM + i].getValue();
+		}
+
+		bool remapOn = params[REMAP_PARAM].getValue() == 1.f;
+		bool guessOn = params[GUESS_PARAM].getValue() == 1.f;
+
+		if (remapOn && guessOn) {
+			switch (mHistoricRemapGuess) {
+			case REMAP_PARAM:
+				params[REMAP_PARAM].setValue(0.f);
+				remapOn = false;
+				break;
+			case GUESS_PARAM:
+				params[GUESS_PARAM].setValue(0.f);
+				guessOn = false;
+				break;
+			default:
+				params[REMAP_PARAM].setValue(0.f);
+				params[GUESS_PARAM].setValue(0.f);
+				remapOn = false;
+				guessOn = false;
+				break;
+			}
+		}
+
+		if (remapOn) {
+			mHistoricRemapGuess = REMAP_PARAM;
+			mActiveMode = MODE_REMAP;
+		}
+		else if (guessOn) {
+			mHistoricRemapGuess = GUESS_PARAM;
+			mActiveMode = MODE_GUESS;
+		}
+		else {
+			mActiveMode = MODE_DEFAULT;
+		}
+
+		mGuessBoundsOct = static_cast<double>(params[GUESSBOUND_PARAM].getValue()) / 1200.0;
+		mRemapKeysPerOct = static_cast<double>(params[REMAPKEYS_PARAM].getValue());
+	}
+
+	void updateButtonLights() {
+		lights[REMAP_LIGHT].setBrightness(mActiveMode == MODE_REMAP ? 1.f : 0.f);
+		lights[GUESS_LIGHT].setBrightness(mActiveMode == MODE_GUESS ? 1.f : 0.f);
+		lights[SPACE_LIGHT].setBrightness(params[SPACE_PARAM].getValue() == 0.f ? 1.f : 0.f);
+		lights[IMAGE_LIGHT].setBrightness(params[IMAGE_PARAM].getValue() == 0.f ? 1.f : 0.f);
 	}
 
 	void updateVoltageSizeList() {
-		for(int i = 0; i < 8; i++){
-			mVoltageSizeList[i] = 2 * mCurrParams[i] + 1;
-		}
+		const float* lbPtr = &mCurrParams[16];
+		const float* ubPtr = &mCurrParams[24];
 
 		int64_t sz = 1;
-		for(int i = 0; i < 8; i++){
-			sz *= mVoltageSizeList[i];
-			if(sz > 1e7){
-				break;
+		for (int i = 0; i < NUM_GENERATORS; i++) {
+			mVoltageSizeList[i] = static_cast<int>(ubPtr[i]) - static_cast<int>(lbPtr[i]) + 1;
+			if (sz <= VOLTAGELISTLIMIT) {
+				sz *= mVoltageSizeList[i];
 			}
 		}
 		mWantedVoltageListSize = sz;
 	}
 
-	bool checkIfParamsChanged() {
-		return mCurrParams != mHistoricParams;
-	}
-
 	bool checkIfParamsValid() {
-		// check size of voltage list
-		updateVoltageSizeList();
-		bool sizeInvalid = mWantedVoltageListSize > 1e7;
-		lights[PATH1_LIGHT].setBrightness(sizeInvalid ? 1.f : 0.f);
+		const float* lbPtr = &mCurrParams[16];
+		const float* ubPtr = &mCurrParams[24];
 
-		return !sizeInvalid;
+		bool paramsInvalid = false;
+
+		for (int i = 0; i < NUM_GENERATORS; i++) {
+			bool boundsInvalid = lbPtr[i] > ubPtr[i];
+			lights[BOUNDS0_LIGHT + i].setBrightness(boundsInvalid ? 1.f : 0.f);
+			paramsInvalid |= boundsInvalid;
+		}
+
+		if (!paramsInvalid) {
+			updateVoltageSizeList();
+			bool sizeInvalid = mWantedVoltageListSize > VOLTAGELISTLIMIT;
+			if (sizeInvalid) {
+				for (int i = 0; i < NUM_GENERATORS; i++) {
+					lights[BOUNDS0_LIGHT + i].setBrightness(1.f);
+				}
+			}
+			lights[MONZO_LIGHT].setBrightness(sizeInvalid ? 1.f : 0.f);
+			paramsInvalid |= sizeInvalid;
+		}
+		else {
+			lights[MONZO_LIGHT].setBrightness(0.f);
+		}
+
+		return !paramsInvalid;
 	}
 
-	bool isRemap(){
-		return params[REMAP_PARAM].getValue() == 1.f;
+	static void filterAngles(const std::vector<Monzo>& original, std::vector<float>& filtered, double lowerbound, double upperbound) {
+		auto lower = std::lower_bound(original.begin(), original.end(), lowerbound,
+			[](const Monzo& a, double b) { return a.pitch < b; });
+		auto upper = std::lower_bound(lower, original.end(), upperbound,
+			[](const Monzo& a, double b) { return a.pitch < b; });
+
+		// Deduplicate sub-pixel angles (< ~0.29 cents) so huge scales stay fast to render
+		static constexpr float MIN_ANGLE_STEP = 1.f / 4096.f;
+		filtered.clear();
+		size_t span = static_cast<size_t>(std::distance(lower, upper));
+		filtered.reserve(std::min(span, static_cast<size_t>(4096 * 4)));
+
+		float lastPushed = -1e9f;
+		for (auto it = lower; it != upper; ++it) {
+			float p = static_cast<float>(it->pitch);
+			if (filtered.empty() || (p - lastPushed) >= MIN_ANGLE_STEP) {
+				filtered.push_back(p);
+				lastPushed = p;
+			}
+		}
 	}
-	
-	void setRemap(bool remap){
-		params[REMAP_PARAM].setValue(remap);
+
+	static int findClosestToZeroIndex(const std::vector<Monzo>& vec) {
+		if (vec.empty())
+			return -1;
+
+		auto it = std::lower_bound(vec.begin(), vec.end(), 0.0,
+			[](const Monzo& a, double b) { return a.pitch < b; });
+
+		if (it == vec.begin())
+			return 0;
+		if (it == vec.end())
+			return static_cast<int>(vec.size()) - 1;
+
+		int idx = static_cast<int>(std::distance(vec.begin(), it));
+		return (std::abs(vec[idx].pitch) < std::abs(vec[idx - 1].pitch)) ? idx : (idx - 1);
 	}
 
-	XLimitJIAutotuner() {
-		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
+	static void factorizeInto(
+		int n,
+		int sign,
+		std::array<int, MAX_UNIQUE_PRIMES>& uniquePrimes,
+		std::array<double, MAX_UNIQUE_PRIMES>& uniqueLog2,
+		int& numPrimes,
+		std::array<int, MAX_UNIQUE_PRIMES>& genExps
+	) {
+		if (n < 2)
+			return;
 
-		configParam(POW2_PARAM, 0.f, 20.f, 0.f, "Pow2");
-		paramQuantities[POW2_PARAM]->snapEnabled = true;
-		configParam(POW3_PARAM, 0.f, 20.f, 0.f, "Pow3");
-		paramQuantities[POW3_PARAM]->snapEnabled = true;
-		configParam(POW5_PARAM, 0.f, 20.f, 0.f, "Pow5");
-		paramQuantities[POW5_PARAM]->snapEnabled = true;
-		configParam(POW7_PARAM, 0.f, 20.f, 0.f, "Pow7");
-		paramQuantities[POW7_PARAM]->snapEnabled = true;
-		configParam(POW11_PARAM, 0.f, 20.f, 0.f, "Pow11");
-		paramQuantities[POW11_PARAM]->snapEnabled = true;
-		configParam(POW13_PARAM, 0.f, 20.f, 0.f, "Pow13");
-		paramQuantities[POW13_PARAM]->snapEnabled = true;
-		configParam(POW17_PARAM, 0.f, 20.f, 0.f, "Pow17");
-		paramQuantities[POW17_PARAM]->snapEnabled = true;
-		configParam(POW19_PARAM, 0.f, 20.f, 0.f, "Pow19");
-		paramQuantities[POW19_PARAM]->snapEnabled = true;
+		auto addFactor = [&](int p, int count) {
+			int idx = -1;
+			for (int m = 0; m < numPrimes; m++) {
+				if (uniquePrimes[m] == p) {
+					idx = m;
+					break;
+				}
+			}
+			if (idx < 0 && numPrimes < MAX_UNIQUE_PRIMES) {
+				idx = numPrimes++;
+				uniquePrimes[idx] = p;
+				uniqueLog2[idx] = std::log2(static_cast<double>(p));
+			}
+			if (idx >= 0) {
+				genExps[idx] += sign * count;
+			}
+		};
 
-		configInput(VOCT_INPUT, "V/Oct");
-		configOutput(VOUT_OUTPUT, "V/Oct");
-		configOutput(VOUTRES_OUTPUT, "V/Oct Residual");
+		int count2 = 0;
+		while ((n & 1) == 0) {
+			count2++;
+			n >>= 1;
+		}
+		if (count2 > 0) {
+			addFactor(2, count2);
+		}
 
-		configLight(PATH1_LIGHT, "Monzo overfill");
+		for (int p = 3; p * p <= n; p += 2) {
+			int cnt = 0;
+			while (n % p == 0) {
+				cnt++;
+				n /= p;
+			}
+			if (cnt > 0) {
+				addFactor(p, cnt);
+			}
+		}
 
-		mVoltageList.reserve(1e7);
-		mAnglesUsed.resize(16);
+		if (n > 1) {
+			addFactor(n, 1);
+		}
+	}
+
+	void buildVoltageList() {
+		const float* hPtr = &mCurrParams[0];
+		const float* sPtr = &mCurrParams[8];
+		const float* lbPtr = &mCurrParams[16];
+
+		const size_t wantedSize = static_cast<size_t>(mWantedVoltageListSize);
+		if (mVoltageList.capacity() > 65536 && wantedSize * 4 < mVoltageList.capacity()) {
+			std::vector<Monzo>().swap(mVoltageList);
+		}
+		mVoltageList.resize(wantedSize);
+
+		std::array<int, MAX_UNIQUE_PRIMES> uniquePrimes{};
+		std::array<double, MAX_UNIQUE_PRIMES> uniqueLog2{};
+		int numPrimes = 0;
+
+		double basePitch = 0.0;
+		std::array<int, MAX_UNIQUE_PRIMES> baseExp{};
+
+		std::array<ActiveDim, NUM_GENERATORS> activeDims{};
+		int numActiveDims = 0;
+
+		for (int k = 0; k < NUM_GENERATORS; k++) {
+			int sz = mVoltageSizeList[k];
+			int start = static_cast<int>(lbPtr[k]);
+			if (sz == 1 && start == 0) {
+				continue;
+			}
+
+			int h = static_cast<int>(hPtr[k]);
+			int s = static_cast<int>(sPtr[k]);
+			double l2 = std::log2(static_cast<double>(h) / static_cast<double>(s));
+
+			std::array<int, MAX_UNIQUE_PRIMES> genExps{};
+			factorizeInto(h, +1, uniquePrimes, uniqueLog2, numPrimes, genExps);
+			factorizeInto(s, -1, uniquePrimes, uniqueLog2, numPrimes, genExps);
+
+			if (sz == 1) {
+				basePitch += start * l2;
+				for (int m = 0; m < numPrimes; m++) {
+					baseExp[m] += start * genExps[m];
+				}
+			}
+			else {
+				ActiveDim& dim = activeDims[numActiveDims++];
+				dim.start = start;
+				dim.size = sz;
+				dim.log2Val = l2;
+				dim.primeCount = 0;
+				for (int m = 0; m < numPrimes; m++) {
+					if (genExps[m] != 0 && dim.primeCount < MAX_PRIMES_PER_GEN) {
+						dim.primeIdx[dim.primeCount] = m;
+						dim.primeExp[dim.primeCount] = genExps[m];
+						dim.primeCount++;
+					}
+				}
+			}
+		}
+
+		if (numActiveDims == 0) {
+			double tenney = 0.0;
+			for (int m = 0; m < numPrimes; m++) {
+				tenney += uniqueLog2[m] * std::abs(baseExp[m]);
+			}
+			mVoltageList[0].pitch = basePitch;
+			mVoltageList[0].tenney = static_cast<float>(tenney);
+		}
+		else {
+			// Put largest active dimension innermost to maximize staticTenney reuse
+			int maxDimIdx = 0;
+			for (int d = 1; d < numActiveDims; d++) {
+				if (activeDims[d].size > activeDims[maxDimIdx].size) {
+					maxDimIdx = d;
+				}
+			}
+			if (maxDimIdx != numActiveDims - 1) {
+				std::swap(activeDims[maxDimIdx], activeDims[numActiveDims - 1]);
+			}
+
+			const ActiveDim& inner = activeDims[numActiveDims - 1];
+			std::array<bool, MAX_UNIQUE_PRIMES> isInnerPrime{};
+			std::array<double, MAX_PRIMES_PER_GEN> innerPrimeLog2{};
+			for (int j = 0; j < inner.primeCount; j++) {
+				int pIdx = inner.primeIdx[j];
+				isInnerPrime[pIdx] = true;
+				innerPrimeLog2[j] = uniqueLog2[pIdx];
+			}
+
+			std::array<int, MAX_UNIQUE_PRIMES> outerPrimes{};
+			int outerPrimeCount = 0;
+			for (int m = 0; m < numPrimes; m++) {
+				if (!isInnerPrime[m]) {
+					outerPrimes[outerPrimeCount++] = m;
+				}
+			}
+
+			struct FillContext {
+				const ActiveDim* dims;
+				int numDims;
+				const double* uniqueLog2;
+				const int* outerPrimes;
+				int outerPrimeCount;
+				const double* innerPrimeLog2;
+				Monzo* out;
+				std::array<int, MAX_UNIQUE_PRIMES> exp;
+
+				void fill(int depth, double parentPitch) {
+					if (depth == numDims - 1) {
+						double staticTenney = 0.0;
+						for (int j = 0; j < outerPrimeCount; j++) {
+							int m = outerPrimes[j];
+							staticTenney += uniqueLog2[m] * std::abs(exp[m]);
+						}
+
+						const ActiveDim& inner = dims[depth];
+						const int innerSize = inner.size;
+						const int innerStart = inner.start;
+						const double innerLog2 = inner.log2Val;
+
+						if (inner.primeCount == 0) {
+							const float t = static_cast<float>(staticTenney);
+							for (int i = 0; i < innerSize; i++) {
+								int x = innerStart + i;
+								out->pitch = parentPitch + x * innerLog2;
+								out->tenney = t;
+								++out;
+							}
+						}
+						else if (inner.primeCount == 1) {
+							const int e0 = inner.primeExp[0];
+							const double l0 = innerPrimeLog2[0];
+							int curExp = exp[inner.primeIdx[0]] + innerStart * e0;
+							for (int i = 0; i < innerSize; i++) {
+								int x = innerStart + i;
+								out->pitch = parentPitch + x * innerLog2;
+								out->tenney = static_cast<float>(staticTenney + l0 * std::abs(curExp));
+								curExp += e0;
+								++out;
+							}
+						}
+						else {
+							std::array<int, MAX_PRIMES_PER_GEN> curExp{};
+							for (int j = 0; j < inner.primeCount; j++) {
+								curExp[j] = exp[inner.primeIdx[j]] + innerStart * inner.primeExp[j];
+							}
+							for (int i = 0; i < innerSize; i++) {
+								int x = innerStart + i;
+								double t = staticTenney;
+								for (int j = 0; j < inner.primeCount; j++) {
+									t += innerPrimeLog2[j] * std::abs(curExp[j]);
+									curExp[j] += inner.primeExp[j];
+								}
+								out->pitch = parentPitch + x * innerLog2;
+								out->tenney = static_cast<float>(t);
+								++out;
+							}
+						}
+						return;
+					}
+
+					const ActiveDim& dim = dims[depth];
+					std::array<int, MAX_PRIMES_PER_GEN> saved{};
+					for (int j = 0; j < dim.primeCount; j++) {
+						int pIdx = dim.primeIdx[j];
+						saved[j] = exp[pIdx];
+						exp[pIdx] = saved[j] + dim.start * dim.primeExp[j];
+					}
+					for (int i = 0; i < dim.size; i++) {
+						int x = dim.start + i;
+						fill(depth + 1, parentPitch + x * dim.log2Val);
+						for (int j = 0; j < dim.primeCount; j++) {
+							exp[dim.primeIdx[j]] += dim.primeExp[j];
+						}
+					}
+					for (int j = 0; j < dim.primeCount; j++) {
+						exp[dim.primeIdx[j]] = saved[j];
+					}
+				}
+			};
+
+			FillContext ctx;
+			ctx.dims = activeDims.data();
+			ctx.numDims = numActiveDims;
+			ctx.uniqueLog2 = uniqueLog2.data();
+			ctx.outerPrimes = outerPrimes.data();
+			ctx.outerPrimeCount = outerPrimeCount;
+			ctx.innerPrimeLog2 = innerPrimeLog2.data();
+			ctx.out = mVoltageList.data();
+			ctx.exp = baseExp;
+			ctx.fill(0, basePitch);
+		}
+
+		std::sort(mVoltageList.begin(), mVoltageList.end(),
+			[](const Monzo& a, const Monzo& b) { return a.pitch < b.pitch; });
+
+		std::vector<float> newAngles;
+		std::vector<float> newAnglesSpiral;
+		filterAngles(mVoltageList, newAngles, 0.0, 1.0);
+		filterAngles(mVoltageList, newAnglesSpiral, -1.001, 2.0);
+		{
+			std::lock_guard<std::mutex> lock(mDisplayMutex);
+			mAngles.swap(newAngles);
+			mAnglesSpiral.swap(newAnglesSpiral);
+		}
+		mScaleVersion.fetch_add(1, std::memory_order_release);
+
+		mVoltageListZeroIdx = findClosestToZeroIndex(mVoltageList);
+	}
+
+	double findClosestInSorted(double target) const {
+		const auto& vec = mVoltageList;
+		if (vec.empty())
+			return target;
+
+		auto lower = std::lower_bound(vec.begin(), vec.end(), target,
+			[](const Monzo& a, double b) { return a.pitch < b; });
+
+		if (lower == vec.end())
+			return vec.back().pitch;
+		if (lower == vec.begin())
+			return vec.front().pitch;
+
+		double prev = (lower - 1)->pitch;
+		double next = lower->pitch;
+		return (std::abs(prev - target) < std::abs(next - target)) ? prev : next;
+	}
+
+	double findClosestGuess(double target, double bounds) const {
+		const auto& vec = mVoltageList;
+		if (vec.empty())
+			return target;
+
+		auto lower = std::lower_bound(vec.begin(), vec.end(), target - bounds,
+			[](const Monzo& a, double b) { return a.pitch < b; });
+		auto upper = std::lower_bound(lower, vec.end(), target + bounds,
+			[](const Monzo& a, double b) { return a.pitch < b; });
+
+		if (lower == upper) {
+			// No monzo within [target - bounds, target + bounds); lower is already lower_bound(target)
+			if (lower == vec.end())
+				return vec.back().pitch;
+			if (lower == vec.begin())
+				return vec.front().pitch;
+			double prev = (lower - 1)->pitch;
+			double next = lower->pitch;
+			return (std::abs(prev - target) < std::abs(next - target)) ? prev : next;
+		}
+
+		auto minValueIt = std::min_element(lower, upper,
+			[](const Monzo& a, const Monzo& b) { return a.tenney < b.tenney; });
+		return minValueIt->pitch;
 	}
 
 	void process(const ProcessArgs& args) override {
-
-		updateCurrentParams();
-		bool paramsValid = checkIfParamsValid();
-		bool paramsHasChanged = checkIfParamsChanged();
-		if(paramsHasChanged && paramsValid){
-			buildVoltageList();		
-			updateHistoricParams();	
-		}
-			
-		int channels = std::max(1, inputs[VOCT_INPUT].getChannels());
-
-		outputs[VOUT_OUTPUT].setChannels(channels);
-		outputs[VOUTRES_OUTPUT].setChannels(channels);
-		mAnglesUsed.resize(channels);
-		
-		if(isRemap()){
-			double currVoltage = inputs[VOCT_INPUT].getPolyVoltage(0);
-			int baseIdx = clamp((int)std::round(12.0 * currVoltage) + mVoltageListZeroIdx, 0, mVoltageList.size() - 1);
-			double baseVoltage = mVoltageList[baseIdx];
-			for (int c = 0; c < channels; c++) {
-				double currVoltage = inputs[VOCT_INPUT].getPolyVoltage(c);
-				int idx = clamp((int)std::round(12.0 * currVoltage) + mVoltageListZeroIdx - baseIdx, 0, mVoltageList.size() - 1);
-				double harmonicVoltage = mVoltageList[idx];
-				mAnglesUsed[c] = getFractionalPart(harmonicVoltage);
-				double vout = clampD(baseVoltage + harmonicVoltage, -10.0, 10.0);
-				float voutF = static_cast<float>(vout);			
-				float voutR = vout - static_cast<double>(voutF);
-				outputs[VOUT_OUTPUT].setVoltage(voutF, c);
-				outputs[VOUTRES_OUTPUT].setVoltage(voutR, c);
-			}			
-		} 
-		else {
-			double baseVoltage = inputs[VOCT_INPUT].getPolyVoltage(0);
-			for (int c = 0; c < channels; c++) {
-				double currVoltage = inputs[VOCT_INPUT].getPolyVoltage(c);
-				double harmonicVoltage = findClosestInSorted(currVoltage - baseVoltage);
-				mAnglesUsed[c] = getFractionalPart(harmonicVoltage);
-				double vout = clampD(baseVoltage + harmonicVoltage, -10.0, 10.0);
-				float voutF = static_cast<float>(vout);			
-				float voutR = vout - static_cast<double>(voutF);
-				outputs[VOUT_OUTPUT].setVoltage(voutF, c);
-				outputs[VOUTRES_OUTPUT].setVoltage(voutR, c);
+		if (mForceParamCheck || mParamDivider.process()) {
+			mForceParamCheck = false;
+			updateCurrentParams();
+			updateButtonLights();
+			bool paramsValid = checkIfParamsValid();
+			if (paramsValid && (!mScaleBuilt || mCurrParams != mHistoricParams)) {
+				buildVoltageList();
+				mHistoricParams = mCurrParams;
+				mScaleBuilt = true;
 			}
 		}
-	
+
+		const int channels = std::max(1, inputs[VIN_INPUT].getChannels());
+		outputs[VOUT_OUTPUT].setChannels(channels);
+
+		const float rootF = inputs[ROOT_INPUT].getVoltage();
+		const double baseVoltage = static_cast<double>(rootF);
+		const uint64_t scaleVersion = mScaleVersion.load(std::memory_order_relaxed);
+		const ProcessMode mode = mActiveMode;
+		const double modeParam = (mode == MODE_GUESS) ? mGuessBoundsOct
+			: (mode == MODE_REMAP) ? mRemapKeysPerOct
+			: 0.0;
+
+		const bool globalDirty = (scaleVersion != mCachedScaleVersion)
+			|| (static_cast<int>(mode) != mCachedMode)
+			|| (modeParam != mCachedModeParam)
+			|| (rootF != mCachedRoot);
+
+		const int maxIdx = static_cast<int>(mVoltageList.size()) - 1;
+
+		for (int c = 0; c < channels; c++) {
+			const float vinF = inputs[VIN_INPUT].getPolyVoltage(c);
+			if (!globalDirty && c < mCachedChannels && vinF == mCachedVin[c]) {
+				outputs[VOUT_OUTPUT].setVoltage(mCachedVout[c], c);
+				continue;
+			}
+
+			const double currVoltage = static_cast<double>(vinF);
+			double harmonicVoltage = 0.0;
+			double vout = 0.0;
+
+			if (mode == MODE_REMAP) {
+				if (maxIdx < 0) {
+					harmonicVoltage = 0.0;
+					vout = clampD(currVoltage, -10.0, 10.0);
+				}
+				else {
+					int step = static_cast<int>(std::round(mRemapKeysPerOct * (currVoltage - baseVoltage)));
+					int idx = clamp(step + mVoltageListZeroIdx, 0, maxIdx);
+					harmonicVoltage = mVoltageList[idx].pitch;
+					vout = clampD(baseVoltage + harmonicVoltage, -10.0, 10.0);
+				}
+			}
+			else if (mode == MODE_GUESS) {
+				harmonicVoltage = findClosestGuess(currVoltage - baseVoltage, mGuessBoundsOct);
+				vout = clampD(baseVoltage + harmonicVoltage, -10.0, 10.0);
+			}
+			else {
+				harmonicVoltage = findClosestInSorted(currVoltage - baseVoltage);
+				vout = clampD(baseVoltage + harmonicVoltage, -10.0, 10.0);
+			}
+
+			const float voutF = static_cast<float>(vout);
+			mCachedVin[c] = vinF;
+			mCachedVout[c] = voutF;
+			mAnglesUsed[c].store(static_cast<float>(harmonicVoltage), std::memory_order_relaxed);
+			outputs[VOUT_OUTPUT].setVoltage(voutF, c);
+		}
+
+		if (channels != mCachedChannels) {
+			mAnglesUsedCount.store(channels, std::memory_order_release);
+		}
+
+		mCachedScaleVersion = scaleVersion;
+		mCachedMode = static_cast<int>(mode);
+		mCachedModeParam = modeParam;
+		mCachedRoot = rootF;
+		mCachedChannels = channels;
 	}
 };
 
-struct TuningCircle : Widget {
+namespace {
 
-	XLimitJIAutotuner* mModule = nullptr;
+inline double tuningFractionalPart(double value) {
+	return value - std::floor(value);
+}
 
-	std::vector<float> defaultAnglesUsed{ 0.f, 3.f / 2.f, 5.f / 4.f, 15.f / 8.f };
-	std::vector<float> defaultAngles{
-		0.f, 
-		64.f / 45.f, 
-		16.f / 15.f, 
-		8.f / 5.f, 
+inline NVGcolor tuningHsvToRgb(float h, float s, float v) {
+	float r = 0.f, g = 0.f, b = 0.f;
+
+	int i = static_cast<int>(h * 6);
+	float f = h * 6 - i;
+	float p = v * (1 - s);
+	float q = v * (1 - f * s);
+	float t = v * (1 - (1 - f) * s);
+
+	switch (i % 6) {
+		case 0: r = v, g = t, b = p; break;
+		case 1: r = q, g = v, b = p; break;
+		case 2: r = p, g = v, b = t; break;
+		case 3: r = p, g = q, b = v; break;
+		case 4: r = t, g = p, b = v; break;
+		case 5: r = v, g = p, b = q; break;
+	}
+
+	return nvgRGBAf(r, g, b, 1.0f);
+}
+
+} // namespace
+
+struct LightFramebufferWidget : FramebufferWidget {
+	void draw(const DrawArgs& args) override {
+		// Rendered on self-lit layer 1 instead of layer 0
+	}
+
+	void drawLayer(const DrawArgs& args, int layer) override {
+		if (layer == 1) {
+			FramebufferWidget::draw(args);
+		}
+	}
+};
+
+struct TuningCircleBezel : Widget {
+	bool mIsDark = true;
+
+	void draw(const DrawArgs& args) override {
+		const float w = box.size.x;
+		const float h = box.size.y;
+		const float outerR = mm2px(2.6f);
+		const float inset = mm2px(1.0f);
+		const float innerR = mm2px(1.9f);
+
+		// Outer recessed bezel body
+		nvgBeginPath(args.vg);
+		nvgRoundedRect(args.vg, 0.5f, 0.5f, w - 1.f, h - 1.f, outerR);
+		NVGpaint bezelGrad = mIsDark
+			? nvgLinearGradient(args.vg, 0.f, 0.f, 0.f, h, nvgRGB(32, 16, 46), nvgRGB(14, 6, 22))
+			: nvgLinearGradient(args.vg, 0.f, 0.f, 0.f, h, nvgRGB(42, 44, 52), nvgRGB(18, 20, 26));
+		nvgFillPaint(args.vg, bezelGrad);
+		nvgFill(args.vg);
+
+		// Outer rim accent
+		nvgBeginPath(args.vg);
+		nvgRoundedRect(args.vg, 0.5f, 0.5f, w - 1.f, h - 1.f, outerR);
+		nvgStrokeColor(args.vg, mIsDark ? nvgRGBA(170, 0, 255, 165) : nvgRGBA(0, 0, 0, 220));
+		nvgStrokeWidth(args.vg, 1.0f);
+		nvgStroke(args.vg);
+
+		// Recessed OLED glass background
+		const float gx = inset;
+		const float gy = inset;
+		const float gw = w - 2.f * inset;
+		const float gh = h - 2.f * inset;
+
+		nvgBeginPath(args.vg);
+		nvgRoundedRect(args.vg, gx, gy, gw, gh, innerR);
+		NVGpaint screenGrad = mIsDark
+			? nvgRadialGradient(args.vg, w * 0.5f, h * 0.48f, mm2px(2.f), w * 0.65f,
+				nvgRGB(22, 9, 36), nvgRGB(6, 0, 11))
+			: nvgRadialGradient(args.vg, w * 0.5f, h * 0.48f, mm2px(2.f), w * 0.65f,
+				nvgRGB(26, 29, 38), nvgRGB(10, 11, 16));
+		nvgFillPaint(args.vg, screenGrad);
+		nvgFill(args.vg);
+
+		// Subtle inner recessed shadow around screen edges
+		nvgSave(args.vg);
+		nvgIntersectScissor(args.vg, gx, gy, gw, gh);
+
+		NVGpaint innerShadow = nvgBoxGradient(args.vg, gx, gy, gw, gh, innerR, mm2px(2.4f),
+			nvgRGBA(0, 0, 0, 0), nvgRGBA(0, 0, 0, 175));
+		nvgBeginPath(args.vg);
+		nvgRoundedRect(args.vg, gx, gy, gw, gh, innerR);
+		nvgFillPaint(args.vg, innerShadow);
+		nvgFill(args.vg);
+
+		// Subtle top glass sheen reflection
+		NVGpaint sheen = nvgLinearGradient(args.vg, gx, gy, gx, gy + gh * 0.38f,
+			nvgRGBA(255, 255, 255, 16), nvgRGBA(255, 255, 255, 0));
+		nvgBeginPath(args.vg);
+		nvgRoundedRect(args.vg, gx, gy, gw, gh * 0.42f, innerR);
+		nvgFillPaint(args.vg, sheen);
+		nvgFill(args.vg);
+
+		nvgRestore(args.vg);
+
+		// Subtle inner screen hairline border
+		nvgBeginPath(args.vg);
+		nvgRoundedRect(args.vg, gx + 0.5f, gy + 0.5f, gw - 1.f, gh - 1.f, innerR);
+		nvgStrokeColor(args.vg, mIsDark ? nvgRGBA(185, 110, 255, 45) : nvgRGBA(255, 255, 255, 28));
+		nvgStrokeWidth(args.vg, 0.75f);
+		nvgStroke(args.vg);
+	}
+};
+
+struct TuningCircleBg : Widget {
+
+	static constexpr float RADIUS_OUTER_MM = 22.8f;
+	static constexpr float RADIUS_MIDDLE_MM = 13.6f;
+	static constexpr float RADIUS_INNER_MM = 4.6f;
+
+	std::vector<float> mAngles{
+		0.f,
+		64.f / 45.f,
+		16.f / 15.f,
+		8.f / 5.f,
 		6.f / 5.f,
 		9.f / 5.f,
 		16.f / 9.f,
@@ -308,195 +935,667 @@ struct TuningCircle : Widget {
 		9.f / 8.f,
 		10.f / 9.f,
 		5.f / 3.f,
-		5.f / 4.f, 
+		5.f / 4.f,
 		15.f / 8.f,
 		45.f / 32.f
 	};
+	std::vector<float> mAnglesSpiral;
 
-	void setModule(XLimitJIAutotuner* module){
-		mModule = module;
-	}
-	
-	NVGcolor hsvToRgb(float h, float s, float v) {
-		float r = 0.f, g = 0.f, b = 0.f;
-	
-		int i = static_cast<int>(h * 6);
-		float f = h * 6 - i;
-		float p = v * (1 - s);
-		float q = v * (1 - f * s);
-		float t = v * (1 - (1 - f) * s);
-	
-		switch (i % 6) {
-			case 0: r = v, g = t, b = p; break;
-			case 1: r = q, g = v, b = p; break;
-			case 2: r = p, g = v, b = t; break;
-			case 3: r = p, g = q, b = v; break;
-			case 4: r = t, g = p, b = v; break;
-			case 5: r = v, g = p, b = q; break;
-		}
-	
-		return nvgRGBAf(r, g, b, 1.0f); // Alpha is set to 1.0 (fully opaque)
-	}
+	bool mIsDark = true;
+	bool mCircleMode = true;
+	bool mFreqSpace = false;
+	bool mHasModule = false;
+
+	TuningCircleBg() = default;
 
 	void draw(const DrawArgs& args) override {
-		
-		bool isDark = settings::preferDarkPanels;
-		auto bgColor = nvgRGBf(1.0,1.0,1.0);
-		if(isDark){
-			bgColor = nvgRGBf(0.0666, 0.0, 0.1);
+		if (mCircleMode) {
+			drawCircle(args);
+		} else {
+			drawSpiral(args);
+		}
+		drawHud(args);
+	}
+
+	void drawHud(const DrawArgs& args) {
+		std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+		if (!font) {
+			return;
 		}
 
-		// Draw a yellow rectangle with the size of this widget
-		nvgFillColor(args.vg, bgColor);
-		nvgBeginPath(args.vg);
-		nvgRect(args.vg, 0.0, 0.0, box.size.x, box.size.y);
-		nvgFill(args.vg);
+		nvgFontFaceId(args.vg, font->handle);
+		nvgFontSize(args.vg, 8.5f);
+		nvgTextLetterSpacing(args.vg, 0.4f);
 
-    	// Circle center and radius
-    	float centerX = mm2px(26.0f);
-    	float centerY = mm2px(26.0f);
-    	float radiusOuter = 26.0f;	
-    	float radiusInner = 13.f * 0.33f;		
-    	float radiusMiddle = (radiusOuter + radiusInner) * 0.5f;
+		NVGcolor hudColor = mIsDark
+			? nvgRGBA(205, 170, 255, 165)
+			: nvgRGBA(190, 210, 235, 175);
+		nvgFillColor(args.vg, hudColor);
 
-		float radius = mm2px(radiusOuter);
-		float radius2 = mm2px(radiusMiddle - 1.f);
+		const float padX = mm2px(2.4f);
+		const float padTop = mm2px(4.2f);
+		const float padBot = box.size.y - mm2px(2.1f);
 
-		auto& angles = defaultAngles;
-		if(mModule){
-			angles = mModule->mAngles;
+		// Top-left: Pitch / Freq space indicator
+		nvgTextAlign(args.vg, NVG_ALIGN_LEFT | NVG_ALIGN_BASELINE);
+		nvgText(args.vg, padX, padTop, mFreqSpace ? "FREQ" : "PITCH", nullptr);
+
+		// Bottom-left: 1 OCT / 3 OCT mode indicator
+		nvgText(args.vg, padX, padBot, mCircleMode ? "1 OCT" : "3 OCT", nullptr);
+
+		// Bottom-right: visible scale steps count
+		size_t noteCount = mCircleMode ? mAngles.size() : mAnglesSpiral.size();
+		char countBuf[24];
+		std::snprintf(countBuf, sizeof(countBuf), "%u", static_cast<unsigned>(noteCount));
+		nvgTextAlign(args.vg, NVG_ALIGN_RIGHT | NVG_ALIGN_BASELINE);
+		nvgText(args.vg, box.size.x - padX, padBot, countBuf, nullptr);
+	}
+
+	void drawCircle(const DrawArgs& args) {
+		const float centerX = box.size.x * 0.5f;
+		const float centerY = box.size.y * 0.5f;
+
+		const float rOuter = mm2px(RADIUS_OUTER_MM);
+		const float rMiddle = mm2px(RADIUS_MIDDLE_MM);
+		const float rInner = mm2px(RADIUS_INNER_MM);
+
+		const NVGcolor gridColor = mIsDark
+			? nvgRGBA(190, 145, 255, 52)
+			: nvgRGBA(175, 200, 230, 52);
+
+		// Subtle 12-TET reference ticks around outer perimeter
+		for (int k = 0; k < 12; k++) {
+			float t = static_cast<float>(k) / 12.f;
+			float angleRad = (mFreqSpace ? (std::exp2(t) - 1.f - 0.25f) : (t - 0.25f)) * 2.0f * M_PI;
+			float ca = std::cos(angleRad);
+			float sa = std::sin(angleRad);
+			float tickInner = rOuter + mm2px(0.35f);
+			float tickOuter = rOuter + mm2px(k % 3 == 0 ? 1.35f : 0.95f);
+
+			nvgBeginPath(args.vg);
+			nvgMoveTo(args.vg, centerX + tickInner * ca, centerY + tickInner * sa);
+			nvgLineTo(args.vg, centerX + tickOuter * ca, centerY + tickOuter * sa);
+			nvgStrokeColor(args.vg, gridColor);
+			nvgStrokeWidth(args.vg, 1.0f);
+			nvgStroke(args.vg);
 		}
 
-    	// Draw each line
-    	for (float normalizedAngle : angles) {
-        	// Convert normalized angle [0, 1) to radians [0, 2*PI)
-        	float angleRadians = (normalizedAngle - 0.25) * 2.0f * M_PI;
-
-        	// Calculate line start and end points
-        	float x1 = centerX;  // Start point (center of the circle)
-        	float y1 = centerY;
-        	float x2 = centerX + radius * cos(angleRadians);  // End point on the circle
-        	float y2 = centerY + radius * sin(angleRadians);
-
-        	// Draw the line
-        	nvgBeginPath(args.vg);
-        	nvgMoveTo(args.vg, x1, y1);
-        	nvgLineTo(args.vg, x2, y2);
-        	nvgStrokeColor(args.vg, hsvToRgb(normalizedAngle, 1.f, 1.f));  // Red color
-        	nvgStrokeWidth(args.vg, 2.0f);  // Line thickness
-        	nvgStroke(args.vg);
-    	}
-		
-		// Draw a blue circle
-		nvgFillColor(args.vg, nvgRGBf(0.2 * isDark, 0.2 * isDark, 0.2 * isDark));
+		// Faint concentric polar rings
 		nvgBeginPath(args.vg);
-		nvgCircle(args.vg, centerX, centerY, mm2px(radiusMiddle));
-		nvgFill(args.vg);
+		nvgCircle(args.vg, centerX, centerY, rOuter);
+		nvgStrokeColor(args.vg, gridColor);
+		nvgStrokeWidth(args.vg, 0.9f);
+		nvgStroke(args.vg);
 
-		// Draw a blue circle
-		nvgFillColor(args.vg, bgColor);
-		nvgBeginPath(args.vg);
-		nvgCircle(args.vg, centerX, centerY, mm2px(radiusMiddle - 1.f));
-		nvgFill(args.vg);	
+		// Scale spokes in outer ring (rMiddle -> rOuter)
+		const float spokeR0 = rMiddle + mm2px(0.55f);
+		const float spokeR1 = rOuter - mm2px(0.25f);
+		const bool drawGlow = mAngles.size() <= 160;
 
-		auto& anglesUsed = defaultAnglesUsed;
-		if(mModule) {
-			anglesUsed = mModule->mAnglesUsed;
+		for (float normalizedAngle : mAngles) {
+			float angleRad = (mFreqSpace
+				? (std::exp2(normalizedAngle) - 1.f - 0.25f)
+				: (normalizedAngle - 0.25f)) * 2.0f * M_PI;
+
+			float ca = std::cos(angleRad);
+			float sa = std::sin(angleRad);
+			float x1 = centerX + spokeR0 * ca;
+			float y1 = centerY + spokeR0 * sa;
+			float x2 = centerX + spokeR1 * ca;
+			float y2 = centerY + spokeR1 * sa;
+
+			NVGcolor c = tuningHsvToRgb(tuningFractionalPart(normalizedAngle), 1.f, 1.f);
+
+			if (drawGlow) {
+				NVGcolor glow = c;
+				glow.a = 0.24f;
+				nvgBeginPath(args.vg);
+				nvgMoveTo(args.vg, x1, y1);
+				nvgLineTo(args.vg, x2, y2);
+				nvgStrokeColor(args.vg, glow);
+				nvgStrokeWidth(args.vg, 4.0f);
+				nvgStroke(args.vg);
+			}
+
+			nvgBeginPath(args.vg);
+			nvgMoveTo(args.vg, x1, y1);
+			nvgLineTo(args.vg, x2, y2);
+			nvgStrokeColor(args.vg, c);
+			nvgStrokeWidth(args.vg, 1.75f);
+			nvgStroke(args.vg);
 		}
-		
-    	// Draw each line
-    	for (float normalizedAngle : anglesUsed) {
-        	// Convert normalized angle [0, 1) to radians [0, 2*PI)
-        	float angleRadians = (normalizedAngle - 0.25) * 2.0f * M_PI;
 
-        	// Calculate line start and end points
-        	float x1 = centerX;  // Start point (center of the circle)
-        	float y1 = centerY;
-        	float x2 = centerX + radius2 * cos(angleRadians);  // End point on the circle
-        	float y2 = centerY + radius2 * sin(angleRadians);
-
-        	// Draw the line
-        	nvgBeginPath(args.vg);
-        	nvgMoveTo(args.vg, x1, y1);
-        	nvgLineTo(args.vg, x2, y2);
-        	nvgStrokeColor(args.vg, hsvToRgb(normalizedAngle, 0.9999f, 0.9999f));  // Red color
-        	nvgStrokeWidth(args.vg, 2.0f);  // Line thickness
-        	nvgStroke(args.vg);
-    	}	
-		
-		// Draw a blue circle
-		nvgFillColor(args.vg, nvgRGBf(0.2 * isDark, 0.2 * isDark, 0.2 * isDark));
+		// Middle separator ring & inner collar around center switch
 		nvgBeginPath(args.vg);
-		nvgCircle(args.vg, centerX, centerY, mm2px(13.f * 0.33f));
-		nvgFill(args.vg);
+		nvgCircle(args.vg, centerX, centerY, rMiddle);
+		nvgStrokeColor(args.vg, mIsDark ? nvgRGBA(190, 130, 255, 95) : nvgRGBA(180, 205, 235, 95));
+		nvgStrokeWidth(args.vg, 1.25f);
+		nvgStroke(args.vg);
 
-		// Draw a blue circle
-		nvgFillColor(args.vg, bgColor);
 		nvgBeginPath(args.vg);
-		nvgCircle(args.vg, centerX, centerY, mm2px(13.f * 0.33f - 1.f));
-		nvgFill(args.vg);
+		nvgCircle(args.vg, centerX, centerY, rInner);
+		nvgStrokeColor(args.vg, gridColor);
+		nvgStrokeWidth(args.vg, 0.9f);
+		nvgStroke(args.vg);
+	}
 
+	void drawSpiral(const DrawArgs& args) {
+		const int numSegments = 120;
+		const float startRadius = mm2px(RADIUS_INNER_MM);
+		const float endRadius = mm2px(RADIUS_OUTER_MM - 0.8f);
+		const float x = box.size.x * 0.5f;
+		const float y = box.size.y * 0.5f;
+		const float angleStep = (2.0f * M_PI * 3.f) / numSegments;
 
+		if (mHasModule) {
+			const bool drawGlow = mAnglesSpiral.size() <= 240;
+			for (float angle : mAnglesSpiral) {
+				if (angle < -1.f || angle > 2.f) {
+					continue;
+				}
+				float angleFrac = tuningFractionalPart(angle);
+				if (mFreqSpace) {
+					angle = (std::floor(angle) + (std::exp2(angleFrac) - 1.f));
+				}
+				float radian = angle * 2.0f * M_PI - M_PI * 0.5f;
+				float ca = std::cos(radian);
+				float sa = std::sin(radian);
+
+				float r1 = startRadius + (endRadius - startRadius) * ((angle + 1.0f) / 3.0f);
+				float r2 = startRadius + (endRadius - startRadius) * ((angle + 2.0f) / 3.0f);
+				float px = x + r1 * ca;
+				float py = y + r1 * sa;
+				float lx = x + r2 * ca;
+				float ly = y + r2 * sa;
+
+				NVGcolor c = tuningHsvToRgb(angleFrac, 0.9999f, 0.9999f);
+				if (drawGlow) {
+					NVGcolor glow = c;
+					glow.a = 0.22f;
+					nvgBeginPath(args.vg);
+					nvgMoveTo(args.vg, px, py);
+					nvgLineTo(args.vg, lx, ly);
+					nvgStrokeColor(args.vg, glow);
+					nvgStrokeWidth(args.vg, 3.8f);
+					nvgStroke(args.vg);
+				}
+
+				nvgBeginPath(args.vg);
+				nvgMoveTo(args.vg, px, py);
+				nvgLineTo(args.vg, lx, ly);
+				nvgStrokeColor(args.vg, c);
+				nvgStrokeWidth(args.vg, 1.75f);
+				nvgStroke(args.vg);
+			}
+		}
+
+		// Spiral guide curve
+		nvgBeginPath(args.vg);
+		float prevX = x + startRadius * std::cos(-0.5f * M_PI);
+		float prevY = y + startRadius * std::sin(-0.5f * M_PI);
+
+		for (int i = 1; i <= numSegments; ++i) {
+			float angle = i * angleStep - 0.5f * M_PI;
+			float radius = startRadius + (endRadius - startRadius) * (i / static_cast<float>(numSegments));
+			float px = x + radius * std::cos(angle);
+			float py = y + radius * std::sin(angle);
+
+			float cx = (prevX + px) * 0.5f;
+			float cy = (prevY + py) * 0.5f;
+
+			if (i == 1) {
+				nvgMoveTo(args.vg, prevX, prevY);
+			}
+
+			nvgQuadTo(args.vg, cx, cy, px, py);
+			prevX = px;
+			prevY = py;
+		}
+		nvgStrokeColor(args.vg, mIsDark ? nvgRGBA(190, 130, 255, 105) : nvgRGBA(180, 205, 235, 105));
+		nvgStrokeWidth(args.vg, 1.4f);
+		nvgStroke(args.vg);
 	}
 };
+
+struct TuningCircleUsed : Widget {
+
+	std::array<float, PORT_MAX_CHANNELS> mAnglesUsed{{ 0.f, 3.f / 2.f, 5.f / 4.f, 15.f / 8.f }};
+	int mAnglesUsedCount = 4;
+
+	bool mIsDark = true;
+	bool mCircleMode = true;
+	bool mFreqSpace = false;
+	bool mHasModule = false;
+
+	TuningCircleUsed() = default;
+
+	void draw(const DrawArgs& args) override {
+		if (mCircleMode) {
+			drawCircle(args);
+		} else {
+			drawSpiral(args);
+		}
+	}
+
+	void drawCircle(const DrawArgs& args) {
+		const float centerX = box.size.x * 0.5f;
+		const float centerY = box.size.y * 0.5f;
+
+		const float r0 = mm2px(TuningCircleBg::RADIUS_INNER_MM + 0.5f);
+		const float r1 = mm2px(TuningCircleBg::RADIUS_MIDDLE_MM - 0.65f);
+
+		for (int i = 0; i < mAnglesUsedCount; i++) {
+			float normalizedAngle = tuningFractionalPart(mAnglesUsed[i]);
+			float angleRad = (mFreqSpace
+				? (std::exp2(normalizedAngle) - 1.f - 0.25f)
+				: (normalizedAngle - 0.25f)) * 2.0f * M_PI;
+
+			float ca = std::cos(angleRad);
+			float sa = std::sin(angleRad);
+			float x1 = centerX + r0 * ca;
+			float y1 = centerY + r0 * sa;
+			float x2 = centerX + r1 * ca;
+			float y2 = centerY + r1 * sa;
+
+			NVGcolor c = tuningHsvToRgb(normalizedAngle, 0.9999f, 0.9999f);
+			NVGcolor glow = c;
+			glow.a = 0.32f;
+
+			// Soft OLED glow
+			nvgBeginPath(args.vg);
+			nvgMoveTo(args.vg, x1, y1);
+			nvgLineTo(args.vg, x2, y2);
+			nvgStrokeColor(args.vg, glow);
+			nvgStrokeWidth(args.vg, 5.0f);
+			nvgStroke(args.vg);
+
+			// Vivid main beam
+			nvgBeginPath(args.vg);
+			nvgMoveTo(args.vg, x1, y1);
+			nvgLineTo(args.vg, x2, y2);
+			nvgStrokeColor(args.vg, c);
+			nvgStrokeWidth(args.vg, 2.0f);
+			nvgStroke(args.vg);
+
+			// Crisp inner highlight filament
+			nvgBeginPath(args.vg);
+			nvgMoveTo(args.vg, x1, y1);
+			nvgLineTo(args.vg, x2, y2);
+			nvgStrokeColor(args.vg, nvgRGBA(255, 255, 255, 130));
+			nvgStrokeWidth(args.vg, 0.75f);
+			nvgStroke(args.vg);
+
+			// Glowing endpoint beacon dot
+			nvgBeginPath(args.vg);
+			nvgCircle(args.vg, x2, y2, mm2px(0.85f));
+			nvgFillColor(args.vg, c);
+			nvgFill(args.vg);
+
+			nvgBeginPath(args.vg);
+			nvgCircle(args.vg, x2, y2, mm2px(0.38f));
+			nvgFillColor(args.vg, nvgRGBA(255, 255, 255, 220));
+			nvgFill(args.vg);
+		}
+	}
+
+	void drawSpiral(const DrawArgs& args) {
+		if (!mHasModule || mAnglesUsedCount <= 0) {
+			return;
+		}
+
+		const float startRadius = mm2px(TuningCircleBg::RADIUS_INNER_MM);
+		const float endRadius = mm2px(TuningCircleBg::RADIUS_OUTER_MM - 0.8f);
+		const float x = box.size.x * 0.5f;
+		const float y = box.size.y * 0.5f;
+
+		for (int i = 0; i < mAnglesUsedCount; i++) {
+			float angle = mAnglesUsed[i];
+			if (angle < -1.f || angle > 2.f) {
+				continue;
+			}
+			float angleFrac = tuningFractionalPart(angle);
+			if (mFreqSpace) {
+				angle = (std::floor(angle) + (std::exp2(angleFrac) - 1.f));
+			}
+			float radian = angle * 2.0f * M_PI - M_PI * 0.5f;
+			float ca = std::cos(radian);
+			float sa = std::sin(radian);
+
+			float r1 = startRadius + (endRadius - startRadius) * ((angle + 1.0f) / 3.0f);
+			float r2 = startRadius + (endRadius - startRadius) * ((angle + 2.0f) / 3.0f);
+			float px = x + r1 * ca;
+			float py = y + r1 * sa;
+			float lx = x + r2 * ca;
+			float ly = y + r2 * sa;
+
+			// Glow
+			nvgBeginPath(args.vg);
+			nvgMoveTo(args.vg, px, py);
+			nvgLineTo(args.vg, lx, ly);
+			nvgStrokeColor(args.vg, nvgRGBA(255, 255, 255, 95));
+			nvgStrokeWidth(args.vg, 4.8f);
+			nvgStroke(args.vg);
+
+			// Core white beam
+			nvgBeginPath(args.vg);
+			nvgMoveTo(args.vg, px, py);
+			nvgLineTo(args.vg, lx, ly);
+			nvgStrokeColor(args.vg, nvgRGBA(255, 255, 255, 245));
+			nvgStrokeWidth(args.vg, 2.0f);
+			nvgStroke(args.vg);
+
+			// Endpoint dot
+			nvgBeginPath(args.vg);
+			nvgCircle(args.vg, lx, ly, mm2px(0.75f));
+			nvgFillColor(args.vg, nvgRGBA(255, 255, 255, 245));
+			nvgFill(args.vg);
+		}
+	}
+};
+
+struct TuningCircle : Widget {
+
+	XLimitJIAutotuner* mModule = nullptr;
+
+	FramebufferWidget* mBezelFb = nullptr;
+	TuningCircleBezel* mBezelWidget = nullptr;
+
+	LightFramebufferWidget* mBgFb = nullptr;
+	TuningCircleBg* mBgWidget = nullptr;
+
+	LightFramebufferWidget* mUsedFb = nullptr;
+	TuningCircleUsed* mUsedWidget = nullptr;
+
+	bool mInitialized = false;
+	bool mLastDark = true;
+	bool mLastCircleMode = true;
+	bool mLastFreqSpace = false;
+	uint64_t mLastScaleVersion = 0;
+	std::array<float, PORT_MAX_CHANNELS> mLastUsedAngles{};
+	int mLastUsedCount = -1;
+
+	TuningCircle() {
+		mBezelFb = new FramebufferWidget;
+		mBezelWidget = new TuningCircleBezel;
+		mBezelFb->addChild(mBezelWidget);
+		addChild(mBezelFb);
+
+		mBgFb = new LightFramebufferWidget;
+		mBgWidget = new TuningCircleBg;
+		mBgFb->addChild(mBgWidget);
+		addChild(mBgFb);
+
+		mUsedFb = new LightFramebufferWidget;
+		mUsedWidget = new TuningCircleUsed;
+		mUsedFb->addChild(mUsedWidget);
+		addChild(mUsedFb);
+	}
+
+	void onResize(const ResizeEvent& e) override {
+		Widget::onResize(e);
+		mBezelFb->box.size = box.size;
+		mBezelWidget->box.size = box.size;
+		mBgFb->box.size = box.size;
+		mBgWidget->box.size = box.size;
+		mUsedFb->box.size = box.size;
+		mUsedWidget->box.size = box.size;
+		mBezelFb->setDirty();
+		mBgFb->setDirty();
+		mUsedFb->setDirty();
+	}
+
+	void setModule(XLimitJIAutotuner* module) {
+		mModule = module;
+		bool hasModule = (module != nullptr);
+		mBgWidget->mHasModule = hasModule;
+		mUsedWidget->mHasModule = hasModule;
+		mInitialized = false;
+		mBezelFb->setDirty();
+		mBgFb->setDirty();
+		mUsedFb->setDirty();
+	}
+
+	void step() override {
+		bool isDark = XLimitJIAutotuner::resolveDarkTheme(mModule);
+		bool circleMode = mModule ? (mModule->getCircleMode() == 0.f) : true;
+		bool freqSpace = mModule ? (mModule->getTuningSpace() == 1.f) : false;
+		uint64_t scaleVersion = mModule ? mModule->getScaleVersion() : 0;
+
+		bool themeChanged = !mInitialized || (isDark != mLastDark);
+		if (themeChanged) {
+			mBezelWidget->mIsDark = isDark;
+			mBezelFb->setDirty();
+		}
+
+		bool modeChanged = themeChanged
+			|| circleMode != mLastCircleMode
+			|| freqSpace != mLastFreqSpace;
+
+		bool bgDirty = modeChanged || (scaleVersion != mLastScaleVersion);
+		if (bgDirty) {
+			if (mModule) {
+				mModule->copyScaleAngles(mBgWidget->mAngles, mBgWidget->mAnglesSpiral);
+			}
+			mBgWidget->mIsDark = isDark;
+			mBgWidget->mCircleMode = circleMode;
+			mBgWidget->mFreqSpace = freqSpace;
+			mBgFb->setDirty();
+			mLastScaleVersion = scaleVersion;
+		}
+
+		if (mModule) {
+			std::array<float, PORT_MAX_CHANNELS> currentUsed{};
+			int usedCount = mModule->copyUsedAngles(currentUsed);
+			bool usedDirty = modeChanged || (usedCount != mLastUsedCount);
+			if (!usedDirty) {
+				for (int i = 0; i < usedCount; i++) {
+					if (currentUsed[i] != mLastUsedAngles[i]) {
+						usedDirty = true;
+						break;
+					}
+				}
+			}
+			if (usedDirty) {
+				mUsedWidget->mAnglesUsed = currentUsed;
+				mUsedWidget->mAnglesUsedCount = usedCount;
+				mUsedWidget->mIsDark = isDark;
+				mUsedWidget->mCircleMode = circleMode;
+				mUsedWidget->mFreqSpace = freqSpace;
+				mUsedFb->setDirty();
+				mLastUsedAngles = currentUsed;
+				mLastUsedCount = usedCount;
+			}
+		} else if (modeChanged) {
+			mUsedWidget->mIsDark = isDark;
+			mUsedWidget->mCircleMode = circleMode;
+			mUsedWidget->mFreqSpace = freqSpace;
+			mUsedFb->setDirty();
+		}
+
+		mLastDark = isDark;
+		mLastCircleMode = circleMode;
+		mLastFreqSpace = freqSpace;
+		mInitialized = true;
+
+		Widget::step();
+	}
+};
+
+
+struct FormulaDisplay : Widget {
+
+	XLimitJIAutotuner* mModule = nullptr;
+	FramebufferWidget* mFb = nullptr;
+	SvgWidget* mSvg = nullptr;
+
+	std::shared_ptr<Svg> mPitchLight;
+	std::shared_ptr<Svg> mPitchDark;
+	std::shared_ptr<Svg> mFreqLight;
+	std::shared_ptr<Svg> mFreqDark;
+
+	bool mInitialized = false;
+	bool mLastDark = false;
+	bool mLastFreqSpace = false;
+
+	FormulaDisplay() {
+		mPitchLight = Svg::load(asset::plugin(pluginInstance, "res/FormulaPitch.svg"));
+		mPitchDark = Svg::load(asset::plugin(pluginInstance, "res/FormulaPitch-dark.svg"));
+		mFreqLight = Svg::load(asset::plugin(pluginInstance, "res/FormulaFreq.svg"));
+		mFreqDark = Svg::load(asset::plugin(pluginInstance, "res/FormulaFreq-dark.svg"));
+
+		mFb = new FramebufferWidget;
+		mSvg = new SvgWidget;
+		mSvg->setSvg(settings::preferDarkPanels ? mPitchDark : mPitchLight);
+		mFb->addChild(mSvg);
+		addChild(mFb);
+		box.size = mSvg->box.size;
+		mFb->box.size = box.size;
+	}
+
+	void setModule(XLimitJIAutotuner* module) {
+		mModule = module;
+		mInitialized = false;
+		mFb->setDirty();
+	}
+
+	void step() override {
+		bool isDark = XLimitJIAutotuner::resolveDarkTheme(mModule);
+		bool freqSpace = mModule ? (mModule->getTuningSpace() == 1.f) : false;
+
+		if (!mInitialized || isDark != mLastDark || freqSpace != mLastFreqSpace) {
+			std::shared_ptr<Svg> target = freqSpace
+				? (isDark ? mFreqDark : mFreqLight)
+				: (isDark ? mPitchDark : mPitchLight);
+			mSvg->setSvg(target);
+			mFb->setDirty();
+			mLastDark = isDark;
+			mLastFreqSpace = freqSpace;
+			mInitialized = true;
+		}
+		Widget::step();
+	}
+};
+
+struct AutotunerPanel : SvgPanel {
+	XLimitJIAutotuner* mModule = nullptr;
+	std::shared_ptr<Svg> mLightSvg;
+	std::shared_ptr<Svg> mDarkSvg;
+
+	AutotunerPanel(XLimitJIAutotuner* module) : mModule(module) {
+		mLightSvg = Svg::load(asset::plugin(pluginInstance, "res/XLimitJIAutotuner.svg"));
+		mDarkSvg = Svg::load(asset::plugin(pluginInstance, "res/XLimitJIAutotuner-dark.svg"));
+		SvgPanel::setBackground(XLimitJIAutotuner::resolveDarkTheme(mModule) ? mDarkSvg : mLightSvg);
+	}
+
+	void step() override {
+		SvgPanel::setBackground(XLimitJIAutotuner::resolveDarkTheme(mModule) ? mDarkSvg : mLightSvg);
+		SvgPanel::step();
+	}
+};
+
+struct AutotunerScrew : SvgScrew {
+	XLimitJIAutotuner* mModule = nullptr;
+	std::shared_ptr<Svg> mLightSvg;
+	std::shared_ptr<Svg> mDarkSvg;
+
+	AutotunerScrew() {
+		mLightSvg = Svg::load(asset::system("res/ComponentLibrary/ScrewSilver.svg"));
+		mDarkSvg = Svg::load(asset::system("res/ComponentLibrary/ScrewBlack.svg"));
+		SvgScrew::setSvg(settings::preferDarkPanels ? mDarkSvg : mLightSvg);
+	}
+
+	void setModule(XLimitJIAutotuner* module) {
+		mModule = module;
+		SvgScrew::setSvg(XLimitJIAutotuner::resolveDarkTheme(mModule) ? mDarkSvg : mLightSvg);
+	}
+
+	void step() override {
+		SvgScrew::setSvg(XLimitJIAutotuner::resolveDarkTheme(mModule) ? mDarkSvg : mLightSvg);
+		SvgScrew::step();
+	}
+};
+
+struct AutotunerPort : SvgPort {
+	std::shared_ptr<Svg> mLightSvg;
+	std::shared_ptr<Svg> mDarkSvg;
+
+	AutotunerPort() {
+		mLightSvg = Svg::load(asset::system("res/ComponentLibrary/PJ301M.svg"));
+		mDarkSvg = Svg::load(asset::system("res/ComponentLibrary/PJ301M-dark.svg"));
+		SvgPort::setSvg(settings::preferDarkPanels ? mDarkSvg : mLightSvg);
+	}
+
+	void step() override {
+		auto* autotuner = dynamic_cast<XLimitJIAutotuner*>(module);
+		SvgPort::setSvg(XLimitJIAutotuner::resolveDarkTheme(autotuner) ? mDarkSvg : mLightSvg);
+		SvgPort::step();
+	}
+};
+
 
 struct XLimitJIAutotunerWidget : ModuleWidget {
 	XLimitJIAutotunerWidget(XLimitJIAutotuner* module) {
 		setModule(module);
-		setPanel(createPanel(
-			asset::plugin(pluginInstance, "res/XLimitJIAutotuner.svg"),
-			asset::plugin(pluginInstance, "res/XLimitJIAutotuner-dark.svg")
-		));
+		setPanel(new AutotunerPanel(module));
 
-		addChild(createWidget<ThemedScrew>(Vec(RACK_GRID_WIDTH, 0)));
-		addChild(createWidget<ThemedScrew>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, 0)));
-		addChild(createWidget<ThemedScrew>(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
-		addChild(createWidget<ThemedScrew>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+		auto addThemedScrew = [&](Vec pos) {
+			AutotunerScrew* screw = createWidget<AutotunerScrew>(pos);
+			screw->setModule(module);
+			addChild(screw);
+		};
+		addThemedScrew(Vec(RACK_GRID_WIDTH, 0));
+		addThemedScrew(Vec(box.size.x - 2 * RACK_GRID_WIDTH, 0));
+		addThemedScrew(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH));
+		addThemedScrew(Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH));
 
-		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(14.5, 37.238)), module, XLimitJIAutotuner::POW2_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(28.5, 37.238)), module, XLimitJIAutotuner::POW3_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(42.5, 37.238)), module, XLimitJIAutotuner::POW5_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(56.5, 37.238)), module, XLimitJIAutotuner::POW7_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(70.5, 37.238)), module, XLimitJIAutotuner::POW11_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(84.5, 37.238)), module, XLimitJIAutotuner::POW13_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(98.5, 37.238)), module, XLimitJIAutotuner::POW17_PARAM));
-		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(112.5, 37.238)), module, XLimitJIAutotuner::POW19_PARAM));
+		for (int i = 0; i < XLimitJIAutotuner::NUM_GENERATORS; i++) {
+			float y = 35.133f + i * 7.f;
+			addParam(createParamCentered<Trimpot>(mm2px(Vec(17.273f, y)), module, XLimitJIAutotuner::H0_PARAM + i));
+			addParam(createParamCentered<Trimpot>(mm2px(Vec(27.273f, y)), module, XLimitJIAutotuner::S0_PARAM + i));
+			addParam(createParamCentered<Trimpot>(mm2px(Vec(51.273f, y)), module, XLimitJIAutotuner::LB0_PARAM + i));
+			addParam(createParamCentered<Trimpot>(mm2px(Vec(61.273f, y)), module, XLimitJIAutotuner::UB0_PARAM + i));
+			addChild(createLightCentered<MediumLight<RedLight>>(mm2px(Vec(74.232f, y)), module, XLimitJIAutotuner::BOUNDS0_LIGHT + i));
+		}
 
-		addInput(createInputCentered<ThemedPJ301MPort>(mm2px(Vec(12.65, 97.132)), module, XLimitJIAutotuner::VOCT_INPUT));
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(13.6305f, 106.7995f)), module, XLimitJIAutotuner::VIN_INPUT));
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(30.8965f, 106.7995f)), module, XLimitJIAutotuner::ROOT_INPUT));
 
-		addOutput(createOutputCentered<ThemedPJ301MPort>(mm2px(Vec(110.132, 97.132)), module, XLimitJIAutotuner::VOUT_OUTPUT));
-		addOutput(createOutputCentered<ThemedPJ301MPort>(mm2px(Vec(110.132, 69.5415)), module, XLimitJIAutotuner::VOUTRES_OUTPUT));
+		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(126.659f, 106.7995f)), module, XLimitJIAutotuner::VOUT_OUTPUT));
 
-		addChild(createLightCentered<MediumLight<RedLight>>(mm2px(Vec(109.207, 24.133)), module, XLimitJIAutotuner::PATH1_LIGHT));
+		addChild(createLightCentered<MediumLight<RedLight>>(mm2px(Vec(74.232f, 17.133f)), module, XLimitJIAutotuner::MONZO_LIGHT));
 
-		// mm2px(Vec(49.785, 49.785))
-		addChild(createWidget<Widget>(mm2px(Vec(38.607, 61.796))));
-
-		//FramebufferWidget* myWidgetFb = new FramebufferWidget;
-		//addChild(myWidgetFb);
-
-		TuningCircle* myWidget = createWidget<TuningCircle>(mm2px(Vec(37.5, 60.689)));
-		myWidget->setSize(mm2px(Vec(52, 52)));
+		TuningCircle* myWidget = createWidget<TuningCircle>(mm2px(Vec(80.0f, 31.5f)));
+		myWidget->setSize(mm2px(Vec(56.5f, 56.5f)));
 		myWidget->setModule(module);
 		addChild(myWidget);
-		
+
+		FormulaDisplay* formulaWidget = createWidget<FormulaDisplay>(mm2px(Vec(62.87f, 103.44f)));
+		formulaWidget->setModule(module);
+		addChild(formulaWidget);
+
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(45.6325, 115.1325)), module, XLimitJIAutotuner::REMAP_PARAM, XLimitJIAutotuner::REMAP_LIGHT));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(55.6325, 115.1325)), module, XLimitJIAutotuner::REMAPKEYS_PARAM));
+
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(45.6325, 99.6325)), module, XLimitJIAutotuner::GUESS_PARAM, XLimitJIAutotuner::GUESS_LIGHT));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(55.6325, 99.6325)), module, XLimitJIAutotuner::GUESSBOUND_PARAM));
+		//addParam(createLightParamCentered<VCVLightLatch<SmallSimpleLight<WhiteLight>>>(mm2px(Vec(49.1325, 99.6325)), module, XLimitJIAutotuner::EUCLID_PARAM, XLimitJIAutotuner::EUCLID_LIGHT));
+
+		addParam(createLightParamCentered<VCVLightLatch<SmallSimpleLight<WhiteLight>>>(mm2px(Vec(132.5, 35.133)), module, XLimitJIAutotuner::SPACE_PARAM, XLimitJIAutotuner::SPACE_LIGHT));
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(108.25, 59.75)), module, XLimitJIAutotuner::IMAGE_PARAM, XLimitJIAutotuner::IMAGE_LIGHT));
 	}
 
 	void appendContextMenu(Menu* menu) override {
 		XLimitJIAutotuner* module = getModule<XLimitJIAutotuner>();
+		if (!module)
+			return;
 
 		menu->addChild(new MenuSeparator);
-
-		// Controls bool Module::loop
-		menu->addChild(createBoolMenuItem("Remap keyboard inputs to tuning circle steps", "",
-			[=]() {
-				return module->isRemap();
-			},
-			[=](bool remap) {
-				module->setRemap(remap);
-			}
+		menu->addChild(createIndexPtrSubmenuItem("Panel theme",
+			{"Follow Rack (default)", "Dark", "Light"},
+			&module->mPanelTheme
 		));
 	}
 };
 
-Model* modelXLimitJIAutotuner = createModel<XLimitJIAutotuner, XLimitJIAutotunerWidget>("XLimitJIAutotuner");
+
+Model* modelXLimitJIAutotuner = createModel<XLimitJIAutotuner, XLimitJIAutotunerWidget>("XLimitJIAutotuner2");
