@@ -150,7 +150,9 @@ struct XLimitJIAutotuner : Module {
 
 	enum TenneyMetric {
 		TENNEY_OCTAVE_EQUIV = 0,
-		TENNEY_FULL = 1
+		TENNEY_FULL = 1,
+		TENNEY_TRITAVE_EQUIV = 2,
+		NUM_TENNEY_METRICS = 3
 	};
 
 	std::atomic<int> mMonzoLimitIndex{0};
@@ -314,11 +316,11 @@ struct XLimitJIAutotuner : Module {
 	}
 
 	int getTenneyMetric() const {
-		return clamp(mTenneyMetric.load(std::memory_order_relaxed), 0, 1);
+		return clamp(mTenneyMetric.load(std::memory_order_relaxed), 0, NUM_TENNEY_METRICS - 1);
 	}
 
 	void setTenneyMetric(int metric) {
-		mTenneyMetric.store(clamp(metric, 0, 1), std::memory_order_relaxed);
+		mTenneyMetric.store(clamp(metric, 0, NUM_TENNEY_METRICS - 1), std::memory_order_relaxed);
 		mForceParamCheck.store(true, std::memory_order_release);
 	}
 
@@ -509,7 +511,7 @@ struct XLimitJIAutotuner : Module {
 	static void factorizeInto(
 		int n,
 		int sign,
-		bool ignoreOctave,
+		int ignoredPrime,
 		std::array<int, MAX_UNIQUE_PRIMES>& uniquePrimes,
 		std::array<double, MAX_UNIQUE_PRIMES>& uniqueLog2,
 		int& numPrimes,
@@ -519,6 +521,8 @@ struct XLimitJIAutotuner : Module {
 			return;
 
 		auto addFactor = [&](int p, int count) {
+			if (p == ignoredPrime)
+				return;
 			int idx = -1;
 			for (int m = 0; m < numPrimes; m++) {
 				if (uniquePrimes[m] == p) {
@@ -541,7 +545,7 @@ struct XLimitJIAutotuner : Module {
 			count2++;
 			n >>= 1;
 		}
-		if (count2 > 0 && !ignoreOctave) {
+		if (count2 > 0) {
 			addFactor(2, count2);
 		}
 
@@ -562,7 +566,9 @@ struct XLimitJIAutotuner : Module {
 	}
 
 	bool buildVoltageList(int tenneyMetric) {
-		const bool ignoreOctave = (tenneyMetric == TENNEY_OCTAVE_EQUIV);
+		const int ignoredPrime = (tenneyMetric == TENNEY_OCTAVE_EQUIV) ? 2
+			: (tenneyMetric == TENNEY_TRITAVE_EQUIV) ? 3
+			: 0;
 		const float* hPtr = &mCurrParams[0];
 		const float* sPtr = &mCurrParams[8];
 		const float* lbPtr = &mCurrParams[16];
@@ -611,8 +617,8 @@ struct XLimitJIAutotuner : Module {
 			double l2 = std::log2(static_cast<double>(h) / static_cast<double>(s));
 
 			std::array<int, MAX_UNIQUE_PRIMES> genExps{};
-			factorizeInto(h, +1, ignoreOctave, uniquePrimes, uniqueLog2, numPrimes, genExps);
-			factorizeInto(s, -1, ignoreOctave, uniquePrimes, uniqueLog2, numPrimes, genExps);
+			factorizeInto(h, +1, ignoredPrime, uniquePrimes, uniqueLog2, numPrimes, genExps);
+			factorizeInto(s, -1, ignoredPrime, uniquePrimes, uniqueLog2, numPrimes, genExps);
 
 			for (int m = 0; m < numPrimes; m++) {
 				mGenPrimeExp[k][m] = static_cast<int8_t>(genExps[m]);
@@ -2445,22 +2451,28 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 			&module->mPanelTheme
 		));
 
-		static const char* metricRightLabels[2] = {
+		static const char* metricRightLabels[XLimitJIAutotuner::NUM_TENNEY_METRICS] = {
 			"Octave-equiv.",
-			"Full (incl. 2)"
+			"Full (all primes)",
+			"Tritave-equiv."
 		};
 		menu->addChild(createSubmenuItem("Tenney metric",
 			metricRightLabels[module->getTenneyMetric()],
 			[=](Menu* subMenu) {
-				static const char* labels[2] = {
-					"Octave-equivalent (ignore prime 2, default)",
-					"Full Tenney height (include prime 2)"
+				struct MetricOption {
+					int value;
+					const char* label;
+				};
+				static const MetricOption options[XLimitJIAutotuner::NUM_TENNEY_METRICS] = {
+					{XLimitJIAutotuner::TENNEY_OCTAVE_EQUIV, "Octave-equivalent (ignore prime 2, default)"},
+					{XLimitJIAutotuner::TENNEY_TRITAVE_EQUIV, "Tritave-equivalent (ignore prime 3, Bohlen-Pierce)"},
+					{XLimitJIAutotuner::TENNEY_FULL, "Full Tenney height (all primes)"}
 				};
 				int curMetric = module->getTenneyMetric();
-				for (int i = 0; i < 2; i++) {
-					subMenu->addChild(createCheckMenuItem(labels[i], "",
-						[=]() { return curMetric == i; },
-						[=]() { module->setTenneyMetric(i); }
+				for (const auto& opt : options) {
+					subMenu->addChild(createCheckMenuItem(opt.label, "",
+						[=]() { return curMetric == opt.value; },
+						[=]() { module->setTenneyMetric(opt.value); }
 					));
 				}
 			}

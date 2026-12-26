@@ -8,6 +8,15 @@ Plugin for VCV Rack 2.
 
 **X-Limit JI Autotuner** is a polyphonic just intonation quantizer and tuner that snaps incoming 1V/Oct pitches to a customizable just intonation lattice (monzo space) relative to a dedicated `Root` voltage.
 
+![X-Limit JI Autotuner (Dark Panel)](docs/panel_dark.png)
+
+<details>
+<summary>Light Panel</summary>
+
+![X-Limit JI Autotuner (Light Panel)](docs/panel_light.png)
+
+</details>
+
 ### Mathematics
 
 The tuning system is generated from up to 8 rational intervals $\frac{a_n}{b_n}$ (with $a_n, b_n \in [1, 1024]$) raised to integer exponents $x_n \in [x_{\min,n}, x_{\max,n}]$.
@@ -74,8 +83,9 @@ Right-click the module to configure:
   - **Dark**
   - **Light**
 - **Tenney metric** *(applies to Guess & Chord Harmony)*:
-  - **Octave-equivalent (ignore prime 2, default)** — treats octaves as harmonically equivalent ($\sum_{p>2} |e_p|\log_2 p$) so chords produce the exact same ratios in every octave
-  - **Full Tenney height (include prime 2)** — classic octave-dependent Tenney height ($\sum_{p\ge 2} |e_p|\log_2 p$)
+  - **Octave-equivalent (ignore prime 2, default)** — treats octaves (`2:1`) as harmonically equivalent ($\sum_{p \neq 2} |e_p|\log_2 p$) so chords produce the exact same ratios in every octave
+  - **Tritave-equivalent (ignore prime 3, Bohlen-Pierce)** — treats tritaves (`3:1`) as harmonically equivalent ($\sum_{p \neq 3} |e_p|\log_2 p$) for Bohlen-Pierce and other tritave-repeating non-octave scales
+  - **Full Tenney height (all primes)** — classic equave-dependent Tenney height ($\sum_{p} |e_p|\log_2 p$)
 - **Monzo table limit** *(shows live table size & RAM usage)*:
   - **1,000,000 (`1e6`, max ~24 MB RAM, default)**
   - **10,000,000 (`1e7`, max ~240 MB RAM)**
