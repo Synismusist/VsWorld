@@ -52,14 +52,14 @@ The OLED display visualizes the generated tuning system and currently active voi
 
 Presets are organized into 8 categories under *Preset → Factory presets*:
 
-- **3-Limit** — Pythagorean scales & modes (`12 Notes`, `Major/Minor Pentatonic`, `Lydian` through `Locrian`)
+- **3-Limit** — Pythagorean scales & modes (`12 Notes`, `Major/Minor Pentatonic`, `Lydian` through `Locrian`, `Pythagorean Tuning`)
 - **5-Limit** — Classic 5-limit just intonation modes, hexatonic scales & chromatic lattice
 - **7-Limit** — Septimal scales (`7-Limit Lattice`, `Septimal Blues`, `Septimal Major/Minor`, `Archytas 2-3-7`)
 - **Higher Limits** — 11-limit & 13-limit lattices, `Otonality`/`Utonality`, and `Maqam Neutral (11-Limit)`
 - **Non-Octave** — `Bohlen-Pierce` tritave systems, `Tritave Pentatonic`, and the Pythagorean comma spirals
 - **Chords** — Pure just chords (`Just Major 7th`, `Just Minor 7th`, `Septimal Minor 7th`, `Harmonic Overtone`, `Open Sus`, `Subharmonic Undertone`)
 - **EDO** — Equal temperament approximations via rational generators (`12-EDO` via `873/824`, `31-EDO` via `995/973`)
-- **Experimental** — `Angular Scale` (45°/360° ratios), `Angular Scale (Dense)`, and `Pythagorean Tuning`
+- **Experimental** — `Angular Scale` (45°/360° ratios) and `Angular Scale (Dense)`
 
 ### Panel Theme
 
