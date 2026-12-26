@@ -33,9 +33,13 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
 - **Harmonics (`a_n`, `b_n`)**: Numerator (*Harmonic*) and denominator (*Subharmonic*) for each of the 8 generators (`1..1024`), with an inline OLED `a/b` readout per row. Default generators are the first 8 primes (`2, 3, 5, 7, 11, 13, 17, 19`).
 - **Monzo Range (`x_min`, `x_max`)**: Lower and upper exponent bounds (`-30..30`) for each generator, with an inline OLED `min..max` readout per row (inactive `0..0` rows dim automatically).
   - Row LEDs light up red if `x_min > x_max`.
-  - The top **Monzo** LED (and all row LEDs) light up red if the total number of generated monzos exceeds the limit (`1,000,000`).
+  - The top **Monzo** LED (and all row LEDs) light up red if the total number of generated monzos exceeds the configured table limit (default `1,000,000`; configurable up to `100,000,000` in the right-click menu).
 - **Default mode** (*Guess* and *Remap* both off): Quantizes each input pitch to the closest available pitch in the generated tuning list.
 - **Guess**: Searches within the configured `±cents` window (`1..150 cents`, shown in the inline OLED) around each input pitch and picks the monzo with the smallest **Tenney harmonic distance** to the root.
+  - **Chord Harmony Dropdown** *(inline OLED dropdown on the Guess row)*:
+    - **Root only (`ROOT ONLY`)**: Standard single-voice Guess relative to `Root`.
+    - **Chord + Root (`CHORD + ROOT`, default)**: Jointly optimizes all active polyphonic voices **plus the root** to minimize total pairwise Tenney harmonic distance (e.g., retuning `9/8` to `10/9` in a D-minor chord over C to eliminate the `40/27` wolf fifth).
+    - **Chord Free (`CHORD FREE`)**: Optimizes pairwise Tenney distance **purely between the played voices** without pulling toward the root (with closest-pitch tie-breaking) — ideal for free modulations into distant keys.
 - **Remap**: Maps incoming keyboard steps (`1..100 keys/octave`, shown in the inline OLED) sequentially onto the sorted scale steps around `0 V`, making non-12-tone scales directly playable from a standard MIDI keyboard. *(Mutually exclusive with Guess.)*
 
 ### Tuning Circle Display
@@ -61,13 +65,21 @@ Presets are organized into 8 categories under *Preset → Factory presets*:
 - **EDO** — Equal temperament approximations via rational generators (`12-EDO` via `873/824`, `31-EDO` via `995/973`)
 - **Experimental** — `Angular Scale` (45°/360° ratios) and `Angular Scale (Dense)`
 
-### Panel Theme
+### Context Menu Options
 
-Right-click the module and open **Panel theme** to choose between:
+Right-click the module to configure:
 
-- **Follow Rack (default)** — follows VCV Rack's *View → Use dark panels if available* setting
-- **Dark**
-- **Light**
+- **Panel theme**:
+  - **Follow Rack (default)** — follows VCV Rack's *View → Use dark panels if available* setting
+  - **Dark**
+  - **Light**
+- **Tenney metric** *(applies to Guess & Chord Harmony)*:
+  - **Octave-equivalent (ignore prime 2, default)** — treats octaves as harmonically equivalent ($\sum_{p>2} |e_p|\log_2 p$) so chords produce the exact same ratios in every octave
+  - **Full Tenney height (include prime 2)** — classic octave-dependent Tenney height ($\sum_{p\ge 2} |e_p|\log_2 p$)
+- **Monzo table limit** *(shows live table size & RAM usage)*:
+  - **1,000,000 (`1e6`, max ~24 MB RAM, default)**
+  - **10,000,000 (`1e7`, max ~240 MB RAM)**
+  - **100,000,000 (`1e8`, max ~2.4 GB RAM)**
 
 ---
 

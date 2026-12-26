@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
+#include <new>
+#include <string>
 #include <vector>
 
 struct XLimitJIAutotuner : Module {
@@ -14,8 +16,12 @@ struct XLimitJIAutotuner : Module {
 	static constexpr int NUM_GENERATORS = 8;
 	static constexpr int MAX_PRIMES_PER_GEN = 8;
 	static constexpr int MAX_UNIQUE_PRIMES = NUM_GENERATORS * MAX_PRIMES_PER_GEN;
-	static constexpr int64_t VOLTAGELISTLIMIT = 1000000;
+	static constexpr int NUM_MONZO_LIMITS = 3;
 	static constexpr int PARAM_CHECK_DIV = 32;
+	static constexpr int CHORD_MAX_CANDS = 10;
+	static constexpr int CHORD_MAX_PAIRS = (PORT_MAX_CHANNELS * (PORT_MAX_CHANNELS - 1)) / 2;
+	static constexpr int CHORD_BNB_MAX_VOICES = 6;
+	static constexpr int CHORD_BNB_NODE_LIMIT = 2048;
 
 	enum ParamId {
 		H0_PARAM,
@@ -100,7 +106,6 @@ struct XLimitJIAutotuner : Module {
 		REMAP_LIGHT,
 
 		GUESS_LIGHT,
-		EUCLID_LIGHT,
 
 		SPACE_LIGHT,
 		IMAGE_LIGHT,
@@ -114,6 +119,12 @@ struct XLimitJIAutotuner : Module {
 		MODE_REMAP = 2
 	};
 
+	enum ChordMode {
+		CHORD_OFF = 0,
+		CHORD_WITH_ROOT = 1,
+		CHORD_FREE = 2
+	};
+
 	enum PanelTheme {
 		THEME_RACK = 0,
 		THEME_DARK = 1,
@@ -125,9 +136,31 @@ struct XLimitJIAutotuner : Module {
 	struct Monzo {
 		double pitch = 0.0;
 		float tenney = 0.f;
+		std::array<int8_t, NUM_GENERATORS> exp{};
+	};
+	static_assert(sizeof(Monzo) == 24, "Update RAM labels in context menu if sizeof(Monzo) changes");
+
+	static int64_t getMonzoLimitForIndex(int idx) {
+		switch (idx) {
+			case 1: return 10000000LL;
+			case 2: return 100000000LL;
+			default: return 1000000LL;
+		}
+	}
+
+	enum TenneyMetric {
+		TENNEY_OCTAVE_EQUIV = 0,
+		TENNEY_FULL = 1
 	};
 
+	std::atomic<int> mMonzoLimitIndex{0};
+	std::atomic<int> mTenneyMetric{TENNEY_OCTAVE_EQUIV};
+	int mLastBuiltTenneyMetric = -1;
+	std::atomic<size_t> mBuiltMonzoCount{0};
+	bool mOutOfMemory = false;
+
 	struct ActiveDim {
+		int genIdx = 0;
 		int start = 0;
 		int size = 0;
 		double log2Val = 0.0;
@@ -136,11 +169,28 @@ struct XLimitJIAutotuner : Module {
 		std::array<int, MAX_PRIMES_PER_GEN> primeExp{};
 	};
 
+	struct ChordCandidate {
+		double pitch = 0.0;
+		float rootTenney = 0.f;
+		float tiePenalty = 0.f;
+		std::array<int16_t, MAX_UNIQUE_PRIMES> primeExp{};
+	};
+
 	int mVoltageListZeroIdx = 0;
 
 	std::vector<Monzo> mVoltageList;
 	std::vector<float> mAngles;
 	std::vector<float> mAnglesSpiral;
+
+	// Scale prime basis saved for pairwise Tenney chord solving
+	int mNumPrimes = 0;
+	std::array<float, MAX_UNIQUE_PRIMES> mUniqueLog2{};
+	std::array<std::array<int8_t, MAX_UNIQUE_PRIMES>, NUM_GENERATORS> mGenPrimeExp{};
+
+	// Reusable scratch buffers for zero-allocation chord solving
+	std::array<std::array<ChordCandidate, CHORD_MAX_CANDS>, PORT_MAX_CHANNELS> mChordCands{};
+	std::array<int, PORT_MAX_CHANNELS> mChordCandCounts{};
+	std::array<float, CHORD_MAX_PAIRS * CHORD_MAX_CANDS * CHORD_MAX_CANDS> mPairDist{};
 
 	mutable std::mutex mDisplayMutex;
 	std::atomic<uint64_t> mScaleVersion{0};
@@ -155,10 +205,11 @@ struct XLimitJIAutotuner : Module {
 	std::array<float, NUM_GENERATORS * 4> mCurrParams{};
 	std::array<float, NUM_GENERATORS * 4> mHistoricParams{};
 	bool mScaleBuilt = false;
-	bool mForceParamCheck = true;
+	std::atomic<bool> mForceParamCheck{true};
 	dsp::ClockDivider mParamDivider;
 
 	ProcessMode mActiveMode = MODE_GUESS;
+	ChordMode mChordMode = CHORD_WITH_ROOT;
 	double mGuessBoundsOct = 50.0 / 1200.0;
 	double mRemapKeysPerOct = 12.0;
 
@@ -202,7 +253,7 @@ struct XLimitJIAutotuner : Module {
 		configSwitch(GUESS_PARAM, 0.f, 1.f, 1.f, "Guess correct pitch by choosing monzo with smallest tenney harmonic distance to root", {"No", "Yes"});
 		configParam(GUESSBOUND_PARAM, 1.f, 150.f, 50.f, "Pitch bounds for guessing in +-cents");
 		paramQuantities[GUESSBOUND_PARAM]->snapEnabled = true;
-		configSwitch(EUCLID_PARAM, 0.f, 4.f, 0.f, "Harmonic relationship to", {"Root only", "Input order", "Ascending harmonic order", "Descending harmonic order"});
+		configSwitch(EUCLID_PARAM, 0.f, 2.f, 1.f, "Chord harmony (minimize pairwise Tenney distance)", {"Off (Root only)", "Chord + Root", "Chord Free (No Root)"});
 
 		configSwitch(SPACE_PARAM, 0.f, 1.f, 0.f, "Tuning steps", {"Pitch space", "Frequency space"});
 		configSwitch(IMAGE_PARAM, 0.f, 1.f, 0.f, "Tuning circle", {"Circle (1 Octave)", "Spiral (3 Octaves)"});
@@ -221,13 +272,16 @@ struct XLimitJIAutotuner : Module {
 
 	void onReset(const ResetEvent& e) override {
 		Module::onReset(e);
-		mForceParamCheck = true;
+		mForceParamCheck.store(true, std::memory_order_release);
+		mOutOfMemory = false;
 		mCachedMode = -1;
 	}
 
 	json_t* dataToJson() override {
 		json_t* rootJ = json_object();
 		json_object_set_new(rootJ, "panelTheme", json_integer(mPanelTheme));
+		json_object_set_new(rootJ, "monzoLimit", json_integer(getMonzoLimitIndex()));
+		json_object_set_new(rootJ, "tenneyMetric", json_integer(getTenneyMetric()));
 		return rootJ;
 	}
 
@@ -236,6 +290,40 @@ struct XLimitJIAutotuner : Module {
 		if (themeJ) {
 			mPanelTheme = clamp(static_cast<int>(json_integer_value(themeJ)), 0, 2);
 		}
+		json_t* limitJ = json_object_get(rootJ, "monzoLimit");
+		if (limitJ) {
+			setMonzoLimitIndex(static_cast<int>(json_integer_value(limitJ)));
+		}
+		json_t* metricJ = json_object_get(rootJ, "tenneyMetric");
+		if (metricJ) {
+			setTenneyMetric(static_cast<int>(json_integer_value(metricJ)));
+		}
+	}
+
+	int getMonzoLimitIndex() const {
+		return clamp(mMonzoLimitIndex.load(std::memory_order_relaxed), 0, NUM_MONZO_LIMITS - 1);
+	}
+
+	int64_t getVoltageListLimit() const {
+		return getMonzoLimitForIndex(getMonzoLimitIndex());
+	}
+
+	void setMonzoLimitIndex(int idx) {
+		mMonzoLimitIndex.store(clamp(idx, 0, NUM_MONZO_LIMITS - 1), std::memory_order_relaxed);
+		mForceParamCheck.store(true, std::memory_order_release);
+	}
+
+	int getTenneyMetric() const {
+		return clamp(mTenneyMetric.load(std::memory_order_relaxed), 0, 1);
+	}
+
+	void setTenneyMetric(int metric) {
+		mTenneyMetric.store(clamp(metric, 0, 1), std::memory_order_relaxed);
+		mForceParamCheck.store(true, std::memory_order_release);
+	}
+
+	size_t getBuiltMonzoCount() const {
+		return mBuiltMonzoCount.load(std::memory_order_relaxed);
 	}
 
 	bool isDarkTheme() const {
@@ -322,6 +410,8 @@ struct XLimitJIAutotuner : Module {
 			mActiveMode = MODE_DEFAULT;
 		}
 
+		int chordVal = clamp(static_cast<int>(std::round(params[EUCLID_PARAM].getValue())), 0, 2);
+		mChordMode = static_cast<ChordMode>(chordVal);
 		mGuessBoundsOct = static_cast<double>(params[GUESSBOUND_PARAM].getValue()) / 1200.0;
 		mRemapKeysPerOct = static_cast<double>(params[REMAPKEYS_PARAM].getValue());
 	}
@@ -333,14 +423,14 @@ struct XLimitJIAutotuner : Module {
 		lights[IMAGE_LIGHT].setBrightness(params[IMAGE_PARAM].getValue() == 0.f ? 1.f : 0.f);
 	}
 
-	void updateVoltageSizeList() {
+	void updateVoltageSizeList(int64_t limit) {
 		const float* lbPtr = &mCurrParams[16];
 		const float* ubPtr = &mCurrParams[24];
 
 		int64_t sz = 1;
 		for (int i = 0; i < NUM_GENERATORS; i++) {
 			mVoltageSizeList[i] = static_cast<int>(ubPtr[i]) - static_cast<int>(lbPtr[i]) + 1;
-			if (sz <= VOLTAGELISTLIMIT) {
+			if (sz <= limit) {
 				sz *= mVoltageSizeList[i];
 			}
 		}
@@ -360,14 +450,15 @@ struct XLimitJIAutotuner : Module {
 		}
 
 		if (!paramsInvalid) {
-			updateVoltageSizeList();
-			bool sizeInvalid = mWantedVoltageListSize > VOLTAGELISTLIMIT;
+			const int64_t limit = getVoltageListLimit();
+			updateVoltageSizeList(limit);
+			bool sizeInvalid = mWantedVoltageListSize > limit;
 			if (sizeInvalid) {
 				for (int i = 0; i < NUM_GENERATORS; i++) {
 					lights[BOUNDS0_LIGHT + i].setBrightness(1.f);
 				}
 			}
-			lights[MONZO_LIGHT].setBrightness(sizeInvalid ? 1.f : 0.f);
+			lights[MONZO_LIGHT].setBrightness((sizeInvalid || mOutOfMemory) ? 1.f : 0.f);
 			paramsInvalid |= sizeInvalid;
 		}
 		else {
@@ -418,6 +509,7 @@ struct XLimitJIAutotuner : Module {
 	static void factorizeInto(
 		int n,
 		int sign,
+		bool ignoreOctave,
 		std::array<int, MAX_UNIQUE_PRIMES>& uniquePrimes,
 		std::array<double, MAX_UNIQUE_PRIMES>& uniqueLog2,
 		int& numPrimes,
@@ -449,7 +541,7 @@ struct XLimitJIAutotuner : Module {
 			count2++;
 			n >>= 1;
 		}
-		if (count2 > 0) {
+		if (count2 > 0 && !ignoreOctave) {
 			addFactor(2, count2);
 		}
 
@@ -469,16 +561,28 @@ struct XLimitJIAutotuner : Module {
 		}
 	}
 
-	void buildVoltageList() {
+	bool buildVoltageList(int tenneyMetric) {
+		const bool ignoreOctave = (tenneyMetric == TENNEY_OCTAVE_EQUIV);
 		const float* hPtr = &mCurrParams[0];
 		const float* sPtr = &mCurrParams[8];
 		const float* lbPtr = &mCurrParams[16];
 
 		const size_t wantedSize = static_cast<size_t>(mWantedVoltageListSize);
-		if (mVoltageList.capacity() > 65536 && wantedSize * 4 < mVoltageList.capacity()) {
+		// Release old buffer before growing or major shrinking to avoid 2x peak RAM spike
+		if (wantedSize > mVoltageList.capacity()
+			|| (mVoltageList.capacity() > 65536 && wantedSize * 4 < mVoltageList.capacity())) {
 			std::vector<Monzo>().swap(mVoltageList);
 		}
-		mVoltageList.resize(wantedSize);
+		try {
+			mVoltageList.resize(wantedSize);
+		}
+		catch (const std::bad_alloc&) {
+			std::vector<Monzo>().swap(mVoltageList);
+			mBuiltMonzoCount.store(0, std::memory_order_relaxed);
+			mVoltageListZeroIdx = 0;
+			mScaleVersion.fetch_add(1, std::memory_order_release);
+			return false;
+		}
 
 		std::array<int, MAX_UNIQUE_PRIMES> uniquePrimes{};
 		std::array<double, MAX_UNIQUE_PRIMES> uniqueLog2{};
@@ -486,9 +590,14 @@ struct XLimitJIAutotuner : Module {
 
 		double basePitch = 0.0;
 		std::array<int, MAX_UNIQUE_PRIMES> baseExp{};
+		std::array<int8_t, NUM_GENERATORS> baseGenExp{};
 
 		std::array<ActiveDim, NUM_GENERATORS> activeDims{};
 		int numActiveDims = 0;
+
+		for (int k = 0; k < NUM_GENERATORS; k++) {
+			mGenPrimeExp[k].fill(0);
+		}
 
 		for (int k = 0; k < NUM_GENERATORS; k++) {
 			int sz = mVoltageSizeList[k];
@@ -502,17 +611,23 @@ struct XLimitJIAutotuner : Module {
 			double l2 = std::log2(static_cast<double>(h) / static_cast<double>(s));
 
 			std::array<int, MAX_UNIQUE_PRIMES> genExps{};
-			factorizeInto(h, +1, uniquePrimes, uniqueLog2, numPrimes, genExps);
-			factorizeInto(s, -1, uniquePrimes, uniqueLog2, numPrimes, genExps);
+			factorizeInto(h, +1, ignoreOctave, uniquePrimes, uniqueLog2, numPrimes, genExps);
+			factorizeInto(s, -1, ignoreOctave, uniquePrimes, uniqueLog2, numPrimes, genExps);
+
+			for (int m = 0; m < numPrimes; m++) {
+				mGenPrimeExp[k][m] = static_cast<int8_t>(genExps[m]);
+			}
 
 			if (sz == 1) {
 				basePitch += start * l2;
+				baseGenExp[k] = static_cast<int8_t>(start);
 				for (int m = 0; m < numPrimes; m++) {
 					baseExp[m] += start * genExps[m];
 				}
 			}
 			else {
 				ActiveDim& dim = activeDims[numActiveDims++];
+				dim.genIdx = k;
 				dim.start = start;
 				dim.size = sz;
 				dim.log2Val = l2;
@@ -527,6 +642,11 @@ struct XLimitJIAutotuner : Module {
 			}
 		}
 
+		mNumPrimes = numPrimes;
+		for (int m = 0; m < numPrimes; m++) {
+			mUniqueLog2[m] = static_cast<float>(uniqueLog2[m]);
+		}
+
 		if (numActiveDims == 0) {
 			double tenney = 0.0;
 			for (int m = 0; m < numPrimes; m++) {
@@ -534,6 +654,7 @@ struct XLimitJIAutotuner : Module {
 			}
 			mVoltageList[0].pitch = basePitch;
 			mVoltageList[0].tenney = static_cast<float>(tenney);
+			mVoltageList[0].exp = baseGenExp;
 		}
 		else {
 			// Put largest active dimension innermost to maximize staticTenney reuse
@@ -573,6 +694,7 @@ struct XLimitJIAutotuner : Module {
 				const double* innerPrimeLog2;
 				Monzo* out;
 				std::array<int, MAX_UNIQUE_PRIMES> exp;
+				std::array<int8_t, NUM_GENERATORS> curGenExp;
 
 				void fill(int depth, double parentPitch) {
 					if (depth == numDims - 1) {
@@ -586,13 +708,16 @@ struct XLimitJIAutotuner : Module {
 						const int innerSize = inner.size;
 						const int innerStart = inner.start;
 						const double innerLog2 = inner.log2Val;
+						const int innerGen = inner.genIdx;
 
 						if (inner.primeCount == 0) {
 							const float t = static_cast<float>(staticTenney);
 							for (int i = 0; i < innerSize; i++) {
 								int x = innerStart + i;
+								curGenExp[innerGen] = static_cast<int8_t>(x);
 								out->pitch = parentPitch + x * innerLog2;
 								out->tenney = t;
+								out->exp = curGenExp;
 								++out;
 							}
 						}
@@ -602,8 +727,10 @@ struct XLimitJIAutotuner : Module {
 							int curExp = exp[inner.primeIdx[0]] + innerStart * e0;
 							for (int i = 0; i < innerSize; i++) {
 								int x = innerStart + i;
+								curGenExp[innerGen] = static_cast<int8_t>(x);
 								out->pitch = parentPitch + x * innerLog2;
 								out->tenney = static_cast<float>(staticTenney + l0 * std::abs(curExp));
+								out->exp = curGenExp;
 								curExp += e0;
 								++out;
 							}
@@ -615,6 +742,7 @@ struct XLimitJIAutotuner : Module {
 							}
 							for (int i = 0; i < innerSize; i++) {
 								int x = innerStart + i;
+								curGenExp[innerGen] = static_cast<int8_t>(x);
 								double t = staticTenney;
 								for (int j = 0; j < inner.primeCount; j++) {
 									t += innerPrimeLog2[j] * std::abs(curExp[j]);
@@ -622,6 +750,7 @@ struct XLimitJIAutotuner : Module {
 								}
 								out->pitch = parentPitch + x * innerLog2;
 								out->tenney = static_cast<float>(t);
+								out->exp = curGenExp;
 								++out;
 							}
 						}
@@ -637,6 +766,7 @@ struct XLimitJIAutotuner : Module {
 					}
 					for (int i = 0; i < dim.size; i++) {
 						int x = dim.start + i;
+						curGenExp[dim.genIdx] = static_cast<int8_t>(x);
 						fill(depth + 1, parentPitch + x * dim.log2Val);
 						for (int j = 0; j < dim.primeCount; j++) {
 							exp[dim.primeIdx[j]] += dim.primeExp[j];
@@ -657,6 +787,7 @@ struct XLimitJIAutotuner : Module {
 			ctx.innerPrimeLog2 = innerPrimeLog2.data();
 			ctx.out = mVoltageList.data();
 			ctx.exp = baseExp;
+			ctx.curGenExp = baseGenExp;
 			ctx.fill(0, basePitch);
 		}
 
@@ -675,6 +806,8 @@ struct XLimitJIAutotuner : Module {
 		mScaleVersion.fetch_add(1, std::memory_order_release);
 
 		mVoltageListZeroIdx = findClosestToZeroIndex(mVoltageList);
+		mBuiltMonzoCount.store(mVoltageList.size(), std::memory_order_relaxed);
+		return true;
 	}
 
 	double findClosestInSorted(double target) const {
@@ -721,16 +854,372 @@ struct XLimitJIAutotuner : Module {
 		return minValueIt->pitch;
 	}
 
+	static inline int pairIndex(int i, int j) {
+		return (i * (2 * PORT_MAX_CHANNELS - 1 - i)) / 2 + (j - i - 1);
+	}
+
+	inline float getPairDist(int i, int j, int ai, int bj) const {
+		if (i < j) {
+			return mPairDist[(pairIndex(i, j) * CHORD_MAX_CANDS + ai) * CHORD_MAX_CANDS + bj];
+		}
+		return mPairDist[(pairIndex(j, i) * CHORD_MAX_CANDS + bj) * CHORD_MAX_CANDS + ai];
+	}
+
+	void fillCandidatePrimeExp(const Monzo& m, ChordCandidate& cand) const {
+		for (int p = 0; p < mNumPrimes; p++) {
+			int sum = 0;
+			for (int k = 0; k < NUM_GENERATORS; k++) {
+				sum += static_cast<int>(m.exp[k]) * static_cast<int>(mGenPrimeExp[k][p]);
+			}
+			cand.primeExp[p] = static_cast<int16_t>(sum);
+		}
+	}
+
+	void solveChordGuess(int channels, const double* targets, double bounds, bool includeRoot, double* outHarmonics) {
+		const auto& vec = mVoltageList;
+		if (vec.empty()) {
+			for (int c = 0; c < channels; c++) {
+				outHarmonics[c] = targets[c];
+			}
+			return;
+		}
+
+		// 1. Collect up to CHORD_MAX_CANDS monzos within [target - bounds, target + bounds] per voice
+		for (int c = 0; c < channels; c++) {
+			const double target = targets[c];
+			auto lower = std::lower_bound(vec.begin(), vec.end(), target - bounds,
+				[](const Monzo& a, double b) { return a.pitch < b; });
+			auto upper = std::lower_bound(lower, vec.end(), target + bounds,
+				[](const Monzo& a, double b) { return a.pitch < b; });
+
+			if (lower == upper) {
+				const Monzo* chosen = nullptr;
+				if (lower == vec.end())
+					chosen = &vec.back();
+				else if (lower == vec.begin())
+					chosen = &vec.front();
+				else {
+					double prev = (lower - 1)->pitch;
+					double next = lower->pitch;
+					chosen = (std::abs(prev - target) < std::abs(next - target)) ? &(*(lower - 1)) : &(*lower);
+				}
+				ChordCandidate& cand = mChordCands[c][0];
+				cand.pitch = chosen->pitch;
+				const float err = static_cast<float>(std::abs(chosen->pitch - target));
+				cand.rootTenney = includeRoot ? chosen->tenney : (err * 1e-2f + chosen->tenney * 1e-4f);
+				cand.tiePenalty = includeRoot ? (err * 1e-3f) : 0.f;
+				fillCandidatePrimeExp(*chosen, cand);
+				mChordCandCounts[c] = 1;
+				continue;
+			}
+
+			// In Chord Free mode, reserve 4 slots for closest-pitch candidates so distant keys are never pruned out
+			const int tenneySlots = includeRoot ? CHORD_MAX_CANDS : (CHORD_MAX_CANDS - 4);
+
+			std::array<const Monzo*, CHORD_MAX_CANDS> topPtrs{};
+			std::array<float, CHORD_MAX_CANDS> topKeys{};
+			int count = 0;
+
+			auto insertUnique = [&](const Monzo* mPtr, float key, int maxSlots) {
+				int dupIdx = -1;
+				for (int k = 0; k < count; k++) {
+					if (std::abs(topPtrs[k]->pitch - mPtr->pitch) < 1e-7) {
+						dupIdx = k;
+						break;
+					}
+				}
+				if (dupIdx >= 0) {
+					if (key < topKeys[dupIdx]) {
+						topPtrs[dupIdx] = mPtr;
+						topKeys[dupIdx] = key;
+						while (dupIdx > 0 && topKeys[dupIdx] < topKeys[dupIdx - 1]) {
+							std::swap(topKeys[dupIdx], topKeys[dupIdx - 1]);
+							std::swap(topPtrs[dupIdx], topPtrs[dupIdx - 1]);
+							dupIdx--;
+						}
+					}
+					return;
+				}
+				if (count < maxSlots) {
+					int pos = count++;
+					topPtrs[pos] = mPtr;
+					topKeys[pos] = key;
+					while (pos > 0 && topKeys[pos] < topKeys[pos - 1]) {
+						std::swap(topKeys[pos], topKeys[pos - 1]);
+						std::swap(topPtrs[pos], topPtrs[pos - 1]);
+						pos--;
+					}
+				}
+				else if (key < topKeys[maxSlots - 1]) {
+					int pos = maxSlots - 1;
+					topPtrs[pos] = mPtr;
+					topKeys[pos] = key;
+					while (pos > 0 && topKeys[pos] < topKeys[pos - 1]) {
+						std::swap(topKeys[pos], topKeys[pos - 1]);
+						std::swap(topPtrs[pos], topPtrs[pos - 1]);
+						pos--;
+					}
+				}
+			};
+
+			for (auto it = lower; it != upper; ++it) {
+				const float key = it->tenney + static_cast<float>(std::abs(it->pitch - target)) * 1e-3f;
+				insertUnique(&(*it), key, tenneySlots);
+			}
+
+			if (!includeRoot && count < CHORD_MAX_CANDS) {
+				// Also add closest-pitch candidates (for keys far from Root)
+				std::array<const Monzo*, 4> nearPtrs{};
+				std::array<float, 4> nearErrs{};
+				int nearCount = 0;
+				for (auto it = lower; it != upper; ++it) {
+					bool already = false;
+					for (int k = 0; k < count; k++) {
+						if (std::abs(topPtrs[k]->pitch - it->pitch) < 1e-7) {
+							already = true;
+							break;
+						}
+					}
+					if (already)
+						continue;
+					float err = static_cast<float>(std::abs(it->pitch - target));
+					if (nearCount < 4) {
+						int pos = nearCount++;
+						nearPtrs[pos] = &(*it);
+						nearErrs[pos] = err;
+						while (pos > 0 && nearErrs[pos] < nearErrs[pos - 1]) {
+							std::swap(nearErrs[pos], nearErrs[pos - 1]);
+							std::swap(nearPtrs[pos], nearPtrs[pos - 1]);
+							pos--;
+						}
+					}
+					else if (err < nearErrs[3]) {
+						int pos = 3;
+						nearPtrs[pos] = &(*it);
+						nearErrs[pos] = err;
+						while (pos > 0 && nearErrs[pos] < nearErrs[pos - 1]) {
+							std::swap(nearErrs[pos], nearErrs[pos - 1]);
+							std::swap(nearPtrs[pos], nearPtrs[pos - 1]);
+							pos--;
+						}
+					}
+				}
+				for (int k = 0; k < nearCount && count < CHORD_MAX_CANDS; k++) {
+					topPtrs[count++] = nearPtrs[k];
+				}
+			}
+
+			mChordCandCounts[c] = count;
+			for (int k = 0; k < count; k++) {
+				ChordCandidate& cand = mChordCands[c][k];
+				cand.pitch = topPtrs[k]->pitch;
+				const float err = static_cast<float>(std::abs(topPtrs[k]->pitch - target));
+				cand.rootTenney = includeRoot ? topPtrs[k]->tenney : (err * 1e-2f + topPtrs[k]->tenney * 1e-4f);
+				cand.tiePenalty = includeRoot ? (err * 1e-3f) : 0.f;
+				fillCandidatePrimeExp(*topPtrs[k], cand);
+			}
+		}
+
+		// 2. Precompute pairwise Tenney harmonic distances between candidate sets
+		for (int i = 0; i < channels; i++) {
+			const int ci = mChordCandCounts[i];
+			for (int j = i + 1; j < channels; j++) {
+				const int cj = mChordCandCounts[j];
+				const int base = pairIndex(i, j) * CHORD_MAX_CANDS * CHORD_MAX_CANDS;
+				for (int a = 0; a < ci; a++) {
+					const auto& expA = mChordCands[i][a].primeExp;
+					for (int b = 0; b < cj; b++) {
+						const auto& expB = mChordCands[j][b].primeExp;
+						float d = 0.f;
+						for (int p = 0; p < mNumPrimes; p++) {
+							int diff = static_cast<int>(expA[p]) - static_cast<int>(expB[p]);
+							d += mUniqueLog2[p] * std::abs(diff);
+						}
+						mPairDist[base + a * CHORD_MAX_CANDS + b] = d;
+					}
+				}
+			}
+		}
+
+		auto evalTotal = [&](const std::array<int, PORT_MAX_CHANNELS>& ch) -> float {
+			float total = 0.f;
+			for (int i = 0; i < channels; i++) {
+				const ChordCandidate& ci = mChordCands[i][ch[i]];
+				total += ci.rootTenney + ci.tiePenalty;
+				for (int j = i + 1; j < channels; j++) {
+					total += getPairDist(i, j, ch[i], ch[j]);
+				}
+			}
+			return total;
+		};
+
+		auto runCoordinateDescent = [&](std::array<int, PORT_MAX_CHANNELS>& ch) -> float {
+			for (int pass = 0; pass < 4; pass++) {
+				bool improved = false;
+				for (int c = 0; c < channels; c++) {
+					const int cnt = mChordCandCounts[c];
+					if (cnt <= 1)
+						continue;
+					int bestA = ch[c];
+					float bestLocal = 1e30f;
+					for (int a = 0; a < cnt; a++) {
+						float local = mChordCands[c][a].rootTenney + mChordCands[c][a].tiePenalty;
+						for (int j = 0; j < channels; j++) {
+							if (j != c) {
+								local += getPairDist(c, j, a, ch[j]);
+							}
+						}
+						if (local < bestLocal) {
+							bestLocal = local;
+							bestA = a;
+						}
+					}
+					if (bestA != ch[c]) {
+						ch[c] = bestA;
+						improved = true;
+					}
+				}
+				if (!improved)
+					break;
+			}
+			return evalTotal(ch);
+		};
+
+		// 3. Stage 1: Coordinate Descent (from root-simplest start & closest-pitch start)
+		std::array<int, PORT_MAX_CHANNELS> bestChoice{};
+		float bestCost = runCoordinateDescent(bestChoice);
+
+		std::array<int, PORT_MAX_CHANNELS> pitchStart{};
+		bool differsFromZero = false;
+		for (int c = 0; c < channels; c++) {
+			int closestIdx = 0;
+			double bestErr = std::abs(mChordCands[c][0].pitch - targets[c]);
+			for (int a = 1; a < mChordCandCounts[c]; a++) {
+				double err = std::abs(mChordCands[c][a].pitch - targets[c]);
+				if (err < bestErr) {
+					bestErr = err;
+					closestIdx = a;
+				}
+			}
+			pitchStart[c] = closestIdx;
+			differsFromZero |= (closestIdx != 0);
+		}
+		if (differsFromZero) {
+			float cost2 = runCoordinateDescent(pitchStart);
+			if (cost2 < bestCost) {
+				bestCost = cost2;
+				bestChoice = pitchStart;
+			}
+		}
+
+		// 4. Stage 2: Exact Branch-and-Bound for chords up to CHORD_BNB_MAX_VOICES
+		int multiVoiceCount = 0;
+		for (int c = 0; c < channels; c++) {
+			if (mChordCandCounts[c] > 1)
+				multiVoiceCount++;
+		}
+
+		if (channels <= CHORD_BNB_MAX_VOICES && multiVoiceCount >= 2) {
+			std::array<float, PORT_MAX_CHANNELS + 1> suffixMin{};
+			std::array<float, PORT_MAX_CHANNELS> minRoot{};
+			for (int i = 0; i < channels; i++) {
+				float mr = 1e30f;
+				for (int a = 0; a < mChordCandCounts[i]; a++) {
+					mr = std::min(mr, mChordCands[i][a].rootTenney + mChordCands[i][a].tiePenalty);
+				}
+				minRoot[i] = mr;
+			}
+			for (int c = channels - 1; c >= 0; c--) {
+				float add = minRoot[c];
+				for (int j = c + 1; j < channels; j++) {
+					float mp = 1e30f;
+					for (int a = 0; a < mChordCandCounts[c]; a++) {
+						for (int b = 0; b < mChordCandCounts[j]; b++) {
+							mp = std::min(mp, getPairDist(c, j, a, b));
+						}
+					}
+					add += mp;
+				}
+				suffixMin[c] = suffixMin[c + 1] + add;
+			}
+
+			struct BnBSolver {
+				const XLimitJIAutotuner* self;
+				int channels;
+				const float* suffixMin;
+				std::array<int, PORT_MAX_CHANNELS> curChoice;
+				std::array<int, PORT_MAX_CHANNELS>* bestChoice;
+				float bestCost;
+				int nodesLeft;
+
+				void dfs(int c, float partialCost) {
+					if (nodesLeft <= 0)
+						return;
+					if (partialCost + suffixMin[c] >= bestCost - 1e-6f)
+						return;
+					if (c == channels) {
+						bestCost = partialCost;
+						*bestChoice = curChoice;
+						return;
+					}
+					--nodesLeft;
+					const int cnt = self->mChordCandCounts[c];
+					for (int a = 0; a < cnt; a++) {
+						float stepCost = self->mChordCands[c][a].rootTenney + self->mChordCands[c][a].tiePenalty;
+						for (int prev = 0; prev < c; prev++) {
+							stepCost += self->getPairDist(prev, c, curChoice[prev], a);
+						}
+						float nextCost = partialCost + stepCost;
+						if (nextCost + suffixMin[c + 1] < bestCost - 1e-6f) {
+							curChoice[c] = a;
+							dfs(c + 1, nextCost);
+							if (nodesLeft <= 0)
+								return;
+						}
+					}
+				}
+			};
+
+			BnBSolver bnb;
+			bnb.self = this;
+			bnb.channels = channels;
+			bnb.suffixMin = suffixMin.data();
+			bnb.curChoice = bestChoice;
+			bnb.bestChoice = &bestChoice;
+			bnb.bestCost = bestCost;
+			bnb.nodesLeft = CHORD_BNB_NODE_LIMIT;
+			bnb.dfs(0, 0.f);
+		}
+
+		for (int c = 0; c < channels; c++) {
+			outHarmonics[c] = mChordCands[c][bestChoice[c]].pitch;
+		}
+	}
+
 	void process(const ProcessArgs& args) override {
-		if (mForceParamCheck || mParamDivider.process()) {
-			mForceParamCheck = false;
+		const bool forced = mForceParamCheck.exchange(false, std::memory_order_acquire);
+		if (forced || mParamDivider.process()) {
 			updateCurrentParams();
 			updateButtonLights();
+			const int curMetric = getTenneyMetric();
+			const bool metricChanged = (curMetric != mLastBuiltTenneyMetric);
+			if (forced || metricChanged || mCurrParams != mHistoricParams) {
+				mOutOfMemory = false;
+			}
 			bool paramsValid = checkIfParamsValid();
-			if (paramsValid && (!mScaleBuilt || mCurrParams != mHistoricParams)) {
-				buildVoltageList();
-				mHistoricParams = mCurrParams;
-				mScaleBuilt = true;
+			if (paramsValid && !mOutOfMemory && (!mScaleBuilt || metricChanged || mCurrParams != mHistoricParams)) {
+				if (buildVoltageList(curMetric)) {
+					mHistoricParams = mCurrParams;
+					mLastBuiltTenneyMetric = curMetric;
+					mScaleBuilt = true;
+				}
+				else {
+					mHistoricParams = mCurrParams;
+					mLastBuiltTenneyMetric = curMetric;
+					mScaleBuilt = false;
+					mOutOfMemory = true;
+					lights[MONZO_LIGHT].setBrightness(1.f);
+				}
 			}
 		}
 
@@ -741,14 +1230,59 @@ struct XLimitJIAutotuner : Module {
 		const double baseVoltage = static_cast<double>(rootF);
 		const uint64_t scaleVersion = mScaleVersion.load(std::memory_order_relaxed);
 		const ProcessMode mode = mActiveMode;
+		const ChordMode chordMode = (mode == MODE_GUESS && channels > 1) ? mChordMode : CHORD_OFF;
+		const int modeKey = static_cast<int>(mode) + (static_cast<int>(chordMode) * 16);
 		const double modeParam = (mode == MODE_GUESS) ? mGuessBoundsOct
 			: (mode == MODE_REMAP) ? mRemapKeysPerOct
 			: 0.0;
 
 		const bool globalDirty = (scaleVersion != mCachedScaleVersion)
-			|| (static_cast<int>(mode) != mCachedMode)
+			|| (modeKey != mCachedMode)
 			|| (modeParam != mCachedModeParam)
 			|| (rootF != mCachedRoot);
+
+		if (chordMode != CHORD_OFF) {
+			bool anyChanged = globalDirty || (channels != mCachedChannels);
+			std::array<float, PORT_MAX_CHANNELS> vins{};
+			for (int c = 0; c < channels; c++) {
+				vins[c] = inputs[VIN_INPUT].getPolyVoltage(c);
+				if (!anyChanged && vins[c] != mCachedVin[c]) {
+					anyChanged = true;
+				}
+			}
+
+			if (!anyChanged) {
+				for (int c = 0; c < channels; c++) {
+					outputs[VOUT_OUTPUT].setVoltage(mCachedVout[c], c);
+				}
+				return;
+			}
+
+			std::array<double, PORT_MAX_CHANNELS> targets{};
+			std::array<double, PORT_MAX_CHANNELS> harmonics{};
+			for (int c = 0; c < channels; c++) {
+				targets[c] = static_cast<double>(vins[c]) - baseVoltage;
+			}
+			solveChordGuess(channels, targets.data(), mGuessBoundsOct, chordMode == CHORD_WITH_ROOT, harmonics.data());
+
+			for (int c = 0; c < channels; c++) {
+				const float voutF = static_cast<float>(clampD(baseVoltage + harmonics[c], -10.0, 10.0));
+				mCachedVin[c] = vins[c];
+				mCachedVout[c] = voutF;
+				mAnglesUsed[c].store(static_cast<float>(harmonics[c]), std::memory_order_relaxed);
+				outputs[VOUT_OUTPUT].setVoltage(voutF, c);
+			}
+			if (channels != mCachedChannels) {
+				mAnglesUsedCount.store(channels, std::memory_order_release);
+			}
+
+			mCachedScaleVersion = scaleVersion;
+			mCachedMode = modeKey;
+			mCachedModeParam = modeParam;
+			mCachedRoot = rootF;
+			mCachedChannels = channels;
+			return;
+		}
 
 		const int maxIdx = static_cast<int>(mVoltageList.size()) - 1;
 
@@ -796,7 +1330,7 @@ struct XLimitJIAutotuner : Module {
 		}
 
 		mCachedScaleVersion = scaleVersion;
-		mCachedMode = static_cast<int>(mode);
+		mCachedMode = modeKey;
 		mCachedModeParam = modeParam;
 		mCachedRoot = rootF;
 		mCachedChannels = channels;
@@ -1646,7 +2180,7 @@ struct ModeReadoutsBezel : Widget {
 	bool mIsDark = true;
 
 	void draw(const DrawArgs& args) override {
-		const float pillW = mm2px(13.5f);
+		const float pillW = mm2px(11.4f);
 		const float pillH = mm2px(6.2f);
 		const float x = mm2px(0.2f);
 		OledPillHelper::drawSlot(args.vg, x, mm2px(104.5f - 100.5f) - pillH * 0.5f, pillW, pillH, mIsDark);
@@ -1667,7 +2201,7 @@ struct ModeReadoutsText : Widget {
 			return;
 		}
 
-		const float cx = mm2px(0.2f + 13.5f * 0.5f);
+		const float cx = mm2px(0.2f + 11.4f * 0.5f);
 		const float guessCy = mm2px(104.5f - 100.5f);
 		const float remapCy = mm2px(117.2f - 100.5f);
 
@@ -1675,12 +2209,11 @@ struct ModeReadoutsText : Widget {
 		const NVGcolor offCol = mIsDark ? nvgRGBA(195, 165, 235, 80) : nvgRGBA(180, 198, 225, 80);
 
 		char buf[24];
-		int gLen = std::snprintf(buf, sizeof(buf), "\xC2\xB1%dc", mGuessCents);
-		float gSize = (gLen <= 5) ? 10.8f : 9.6f;
-		OledPillHelper::drawCenteredText(args.vg, font->handle, cx, guessCy, buf, gSize, mGuessOn ? onCol : offCol);
+		std::snprintf(buf, sizeof(buf), "\xC2\xB1%dc", mGuessCents);
+		OledPillHelper::drawCenteredText(args.vg, font->handle, cx, guessCy, buf, 10.0f, mGuessOn ? onCol : offCol);
 
 		std::snprintf(buf, sizeof(buf), "%d/o", mRemapKeys);
-		OledPillHelper::drawCenteredText(args.vg, font->handle, cx, remapCy, buf, 10.8f, mRemapOn ? onCol : offCol);
+		OledPillHelper::drawCenteredText(args.vg, font->handle, cx, remapCy, buf, 10.0f, mRemapOn ? onCol : offCol);
 	}
 };
 
@@ -1699,7 +2232,7 @@ struct ModeReadoutsDisplay : Widget {
 	int mLastRemapKeys = -1;
 
 	ModeReadoutsDisplay() {
-		box.size = mm2px(Vec(14.0f, 21.0f));
+		box.size = mm2px(Vec(11.8f, 21.0f));
 
 		mBezelFb = new FramebufferWidget;
 		mBezelWidget = new ModeReadoutsBezel;
@@ -1757,6 +2290,95 @@ struct ModeReadoutsDisplay : Widget {
 };
 
 
+struct ChordModeDropdown : ParamWidget {
+	ChordModeDropdown() {
+		box.size = mm2px(Vec(24.3f, 6.2f));
+	}
+
+	void draw(const DrawArgs& args) override {
+		auto* mod = static_cast<XLimitJIAutotuner*>(module);
+		bool isDark = XLimitJIAutotuner::resolveDarkTheme(mod);
+		OledPillHelper::drawSlot(args.vg, 0.f, 0.f, box.size.x, box.size.y, isDark);
+		ParamWidget::draw(args);
+	}
+
+	void drawLayer(const DrawArgs& args, int layer) override {
+		if (layer == 1) {
+			std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+			if (font) {
+				auto* mod = static_cast<XLimitJIAutotuner*>(module);
+				bool isDark = XLimitJIAutotuner::resolveDarkTheme(mod);
+				bool guessOn = mod ? (mod->params[XLimitJIAutotuner::GUESS_PARAM].getValue() == 1.f) : true;
+				int val = 1;
+				if (mod) {
+					val = clamp(static_cast<int>(std::round(mod->params[XLimitJIAutotuner::EUCLID_PARAM].getValue())), 0, 2);
+				}
+
+				const char* label = (val == 1) ? "CHORD + ROOT" : (val == 2 ? "CHORD FREE" : "ROOT ONLY");
+				NVGcolor col;
+				if (!guessOn) {
+					col = isDark ? nvgRGBA(195, 165, 235, 76) : nvgRGBA(180, 198, 225, 76);
+				}
+				else if (val == 2) {
+					col = nvgRGBA(255, 190, 75, 245);
+				}
+				else if (val == 1) {
+					col = isDark ? nvgRGBA(242, 230, 255, 245) : nvgRGBA(232, 242, 255, 245);
+				}
+				else {
+					col = isDark ? nvgRGBA(195, 165, 235, 195) : nvgRGBA(180, 198, 225, 195);
+				}
+
+				const float caretMargin = mm2px(3.2f);
+				const float textCx = (box.size.x - caretMargin) * 0.5f + mm2px(0.4f);
+				const float cy = box.size.y * 0.5f;
+				float fontSize = (val == 1) ? 8.8f : 9.4f;
+				OledPillHelper::drawCenteredText(args.vg, font->handle, textCx, cy, label, fontSize, col);
+
+				// Dropdown caret triangle
+				const float ax = box.size.x - mm2px(2.0f);
+				const float ay = cy;
+				const float aw = mm2px(0.95f);
+				const float ah = mm2px(0.62f);
+				nvgBeginPath(args.vg);
+				nvgMoveTo(args.vg, ax - aw, ay - ah * 0.6f);
+				nvgLineTo(args.vg, ax + aw, ay - ah * 0.6f);
+				nvgLineTo(args.vg, ax, ay + ah);
+				nvgClosePath(args.vg);
+				nvgFillColor(args.vg, col);
+				nvgFill(args.vg);
+			}
+		}
+		ParamWidget::drawLayer(args, layer);
+	}
+
+	void onButton(const ButtonEvent& e) override {
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && (e.mods & RACK_MOD_MASK) == 0) {
+			engine::ParamQuantity* pq = getParamQuantity();
+			if (pq) {
+				ui::Menu* menu = createMenu();
+				menu->addChild(createMenuLabel("Chord harmony"));
+				static const char* labels[3] = {
+					"Root only",
+					"Chord + Root (default)",
+					"Chord Free (No Root)"
+				};
+				int cur = clamp(static_cast<int>(std::round(pq->getValue())), 0, 2);
+				for (int i = 0; i < 3; i++) {
+					menu->addChild(createCheckMenuItem(labels[i], "",
+						[=]() { return cur == i; },
+						[=]() { pq->setValue(static_cast<float>(i)); }
+					));
+				}
+			}
+			e.consume(this);
+			return;
+		}
+		ParamWidget::onButton(e);
+	}
+};
+
+
 struct XLimitJIAutotunerWidget : ModuleWidget {
 	XLimitJIAutotunerWidget(XLimitJIAutotuner* module) {
 		setModule(module);
@@ -1776,7 +2398,7 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		rowReadouts->setModule(module);
 		addChild(rowReadouts);
 
-		ModeReadoutsDisplay* modeReadouts = createWidget<ModeReadoutsDisplay>(mm2px(Vec(60.0f, 100.5f)));
+		ModeReadoutsDisplay* modeReadouts = createWidget<ModeReadoutsDisplay>(mm2px(Vec(56.0f, 100.5f)));
 		modeReadouts->setModule(module);
 		addChild(modeReadouts);
 
@@ -1792,7 +2414,7 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(13.5f, 111.5f)), module, XLimitJIAutotuner::VIN_INPUT));
 		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(30.5f, 111.5f)), module, XLimitJIAutotuner::ROOT_INPUT));
 
-		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(84.5f, 111.5f)), module, XLimitJIAutotuner::VOUT_OUTPUT));
+		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(105.2f, 111.5f)), module, XLimitJIAutotuner::VOUT_OUTPUT));
 
 		addChild(createLightCentered<MediumLight<RedLight>>(mm2px(Vec(89.2f, 14.5f)), module, XLimitJIAutotuner::MONZO_LIGHT));
 
@@ -1801,11 +2423,12 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		myWidget->setModule(module);
 		addChild(myWidget);
 
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(45.5f, 117.2f)), module, XLimitJIAutotuner::REMAP_PARAM, XLimitJIAutotuner::REMAP_LIGHT));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(55.5f, 117.2f)), module, XLimitJIAutotuner::REMAPKEYS_PARAM));
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(43.2f, 117.2f)), module, XLimitJIAutotuner::REMAP_PARAM, XLimitJIAutotuner::REMAP_LIGHT));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(51.8f, 117.2f)), module, XLimitJIAutotuner::REMAPKEYS_PARAM));
 
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(45.5f, 104.5f)), module, XLimitJIAutotuner::GUESS_PARAM, XLimitJIAutotuner::GUESS_LIGHT));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(55.5f, 104.5f)), module, XLimitJIAutotuner::GUESSBOUND_PARAM));
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(43.2f, 104.5f)), module, XLimitJIAutotuner::GUESS_PARAM, XLimitJIAutotuner::GUESS_LIGHT));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(51.8f, 104.5f)), module, XLimitJIAutotuner::GUESSBOUND_PARAM));
+		addParam(createParamCentered<ChordModeDropdown>(mm2px(Vec(69.2f + 24.3f * 0.5f, 104.5f)), module, XLimitJIAutotuner::EUCLID_PARAM));
 
 		addParam(createLightParamCentered<VCVLightLatch<SmallSimpleLight<WhiteLight>>>(mm2px(Vec(163.8f, 25.9f)), module, XLimitJIAutotuner::SPACE_PARAM, XLimitJIAutotuner::SPACE_LIGHT));
 		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(132.2f, 57.5f)), module, XLimitJIAutotuner::IMAGE_PARAM, XLimitJIAutotuner::IMAGE_LIGHT));
@@ -1820,6 +2443,69 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		menu->addChild(createIndexPtrSubmenuItem("Panel theme",
 			{"Follow Rack (default)", "Dark", "Light"},
 			&module->mPanelTheme
+		));
+
+		static const char* metricRightLabels[2] = {
+			"Octave-equiv.",
+			"Full (incl. 2)"
+		};
+		menu->addChild(createSubmenuItem("Tenney metric",
+			metricRightLabels[module->getTenneyMetric()],
+			[=](Menu* subMenu) {
+				static const char* labels[2] = {
+					"Octave-equivalent (ignore prime 2, default)",
+					"Full Tenney height (include prime 2)"
+				};
+				int curMetric = module->getTenneyMetric();
+				for (int i = 0; i < 2; i++) {
+					subMenu->addChild(createCheckMenuItem(labels[i], "",
+						[=]() { return curMetric == i; },
+						[=]() { module->setTenneyMetric(i); }
+					));
+				}
+			}
+		));
+
+		static const char* limitRightLabels[XLimitJIAutotuner::NUM_MONZO_LIMITS] = {
+			"1e6 (~24 MB)",
+			"1e7 (~240 MB)",
+			"1e8 (~2.4 GB)"
+		};
+		menu->addChild(createSubmenuItem("Monzo table limit",
+			limitRightLabels[module->getMonzoLimitIndex()],
+			[=](Menu* subMenu) {
+				size_t curCount = module->getBuiltMonzoCount();
+				std::string countStr = std::to_string(curCount);
+				for (int p = static_cast<int>(countStr.size()) - 3; p > 0; p -= 3) {
+					countStr.insert(static_cast<size_t>(p), ",");
+				}
+				double curMB = static_cast<double>(curCount * sizeof(XLimitJIAutotuner::Monzo)) / (1000.0 * 1000.0);
+				char curBuf[80];
+				if (curMB >= 1000.0) {
+					std::snprintf(curBuf, sizeof(curBuf), "Current: %s (%.2f GB RAM)", countStr.c_str(), curMB / 1000.0);
+				}
+				else if (curMB >= 1.0) {
+					std::snprintf(curBuf, sizeof(curBuf), "Current: %s (%.1f MB RAM)", countStr.c_str(), curMB);
+				}
+				else {
+					std::snprintf(curBuf, sizeof(curBuf), "Current: %s (%.1f KB RAM)", countStr.c_str(), curMB * 1000.0);
+				}
+				subMenu->addChild(createMenuLabel(curBuf));
+				subMenu->addChild(new MenuSeparator);
+
+				static const char* labels[XLimitJIAutotuner::NUM_MONZO_LIMITS] = {
+					"1,000,000 (1e6 — max ~24 MB RAM, default)",
+					"10,000,000 (1e7 — max ~240 MB RAM)",
+					"100,000,000 (1e8 — max ~2.4 GB RAM)"
+				};
+				int curIdx = module->getMonzoLimitIndex();
+				for (int i = 0; i < XLimitJIAutotuner::NUM_MONZO_LIMITS; i++) {
+					subMenu->addChild(createCheckMenuItem(labels[i], "",
+						[=]() { return curIdx == i; },
+						[=]() { module->setMonzoLimitIndex(i); }
+					));
+				}
+			}
 		));
 	}
 };
