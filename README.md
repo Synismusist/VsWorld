@@ -93,7 +93,7 @@ You can also shift the Pythagorean comma down by 1 octave by shifting the bounds
 | $a_n$ | $b_n$ | $x_{\min}$ | $x_{\max}$ |
 | --- | --- | --- | --- |
 | 2 | 1 | -19 | -1 |
-| 3 | 1 | 0 | 12 |
+| 3 | 1 | 0 | 13 |
 
 ![Shifted Pythagorean tuning circle](docs/pythagorean_3_shifted.png)
 
