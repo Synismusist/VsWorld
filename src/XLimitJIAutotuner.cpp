@@ -2527,7 +2527,7 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 
 		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(113.2f, 111.5f)), module, XLimitJIAutotuner::VOUT_OUTPUT));
 
-		addChild(createLightCentered<MediumLight<RedLight>>(mm2px(Vec(89.2f, 14.5f)), module, XLimitJIAutotuner::MONZO_LIGHT));
+		addChild(createLightCentered<MediumLight<RedLight>>(mm2px(Vec(89.2f, 14.35f)), module, XLimitJIAutotuner::MONZO_LIGHT));
 
 		TuningCircle* myWidget = createWidget<TuningCircle>(mm2px(Vec(96.2f, 21.5f)));
 		myWidget->setSize(mm2px(Vec(72.0f, 72.0f)));
