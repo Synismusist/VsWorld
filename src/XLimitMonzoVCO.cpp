@@ -58,6 +58,7 @@ struct XLimitMonzoVCO : Module {
 		TILT_PARAM,
 		TENNEY_BIAS_PARAM,
 
+		DEROUGH_PARAM,
 		PARAMS_LEN
 	};
 	enum InputId {
@@ -73,6 +74,7 @@ struct XLimitMonzoVCO : Module {
 	};
 	enum LightId {
 		LINK_LIGHT,
+		DEROUGH_LIGHT,
 		LIGHTS_LEN
 	};
 
@@ -120,6 +122,17 @@ struct XLimitMonzoVCO : Module {
 	std::array<std::array<uint8_t, MAX_PARTIALS>, PORT_MAX_CHANNELS> mCachedActiveIdx{};
 	std::array<std::array<float, MAX_PARTIALS>, PORT_MAX_CHANNELS> mCachedPhaseInc{};
 	std::array<std::array<float, MAX_PARTIALS>, PORT_MAX_CHANNELS> mCachedEffAmp{};
+
+	// Per-voice adaptive Plomp-Levelt roughness damping (De-Rough toggle)
+	std::array<std::array<float, MAX_PARTIALS>, PORT_MAX_CHANNELS> mRoughTarget{};
+	std::array<std::array<float, MAX_PARTIALS>, PORT_MAX_CHANNELS> mRoughSmooth{};
+	bool mRoughSettled = true;
+	bool mRoughDirty = true;
+	bool mLastDeRough = true;
+	int mLastRoughChannels = -1;
+	uint16_t mLastRoughMask = 0xFFFFu;
+	bool mExpanderGateConnected = false;
+	uint16_t mExpanderActiveMask = 0xFFFFu;
 
 	dsp::ClockDivider mParamDivider;
 
@@ -177,9 +190,12 @@ struct XLimitMonzoVCO : Module {
 		configParam(FINE_PARAM, -1.f, 1.f, 0.f, "Fine tune", " semitones");
 		configParam(TILT_PARAM, 0.2f, 2.5f, 0.95f, "Spectral Tilt");
 		configParam(TENNEY_BIAS_PARAM, 0.f, 1.f, 0.5f, "Tenney Simplicity Bias", "%", 0.f, 100.f);
+		configSwitch(DEROUGH_PARAM, 0.f, 1.f, 1.f, "De-Rough (adaptive polyphonic Plomp-Levelt roughness damping)", {"Off", "On"});
 
 		configLight(LINK_LIGHT, "Autotuner Expander Linked");
 		lights[LINK_LIGHT].setBrightness(0.f);
+		configLight(DEROUGH_LIGHT, "De-Rough Active");
+		lights[DEROUGH_LIGHT].setBrightness(1.f);
 
 		configInput(VOCT_INPUT, "V/Oct");
 		configInput(TILT_CV_INPUT, "Tilt CV");
@@ -199,6 +215,10 @@ struct XLimitMonzoVCO : Module {
 		mCachedPitchSum.fill(-999.f);
 		mCachedFreq0.fill(dsp::FREQ_C4);
 		mCachedActiveCount.fill(0);
+		for (int c = 0; c < PORT_MAX_CHANNELS; c++) {
+			mRoughTarget[c].fill(1.f);
+			mRoughSmooth[c].fill(1.f);
+		}
 
 		mParamDivider.setDivision(PARAM_CHECK_DIV);
 	}
@@ -232,7 +252,7 @@ struct XLimitMonzoVCO : Module {
 	}
 
 	static float primeTenneyHeight(int num, int den, int tenneyMetric) {
-		const int ignoredPrime = (tenneyMetric == 0) ? 2 : (tenneyMetric == 2 ? 3 : 0);
+		const int ignoredPrime = ignoredPrimeForTenneyMetric(tenneyMetric);
 		auto factorCost = [&](int n) -> float {
 			float cost = 0.f;
 			int x = n;
@@ -297,7 +317,7 @@ struct XLimitMonzoVCO : Module {
 				const int maxExp = clamp(std::max(std::abs(lbArr[g]), std::abs(ubArr[g])), 1, 6);
 				mScratchDims.push_back({
 					std::log2(static_cast<float>(h) / static_cast<float>(s)),
-					primeTenneyHeight(h, s, 1),
+					primeTenneyHeight(h, s, tenneyMetric),
 					0,
 					maxExp
 				});
@@ -396,21 +416,27 @@ struct XLimitMonzoVCO : Module {
 		}
 
 		const float minSpreadOct = minSpreadCents / 1200.f;
+		const float effSpread = std::max(0.015f, minSpreadOct);
 		int chosenCount = 0;
 		mCachedChosen[chosenCount++] = {0.f, 1.f, 0.f};
 
 		for (const auto& c : mScratchCands) {
-			if (chosenCount >= wantPartials)
-				break;
-			bool tooClose = false;
+			int collideIdx = -1;
+			int collideCount = 0;
 			for (int j = 0; j < chosenCount; j++) {
-				if (std::fabs(c.log2Ratio - mCachedChosen[j].log2Ratio) < std::max(0.015f, minSpreadOct)) {
-					tooClose = true;
-					break;
+				if (std::fabs(c.log2Ratio - mCachedChosen[j].log2Ratio) < effSpread) {
+					collideIdx = j;
+					collideCount++;
 				}
 			}
-			if (!tooClose) {
-				mCachedChosen[chosenCount++] = c;
+			if (collideCount == 0) {
+				if (chosenCount < wantPartials) {
+					mCachedChosen[chosenCount++] = c;
+				}
+			}
+			else if (collideCount == 1 && collideIdx > 0 && c.tenney + 1e-4f < mCachedChosen[collideIdx].tenney) {
+				// Prefer harmonically simpler partials (e.g. keep octaves 8/16 over 7/14 when Spread collides)
+				mCachedChosen[collideIdx] = c;
 			}
 		}
 
@@ -454,7 +480,8 @@ struct XLimitMonzoVCO : Module {
 			const float r = mCachedChosen[k].ratio;
 			const float invOrRatio = (r >= 1.f) ? r : (1.f / std::max(1e-4f, r));
 			const float tiltGain = std::pow(invOrRatio, -tilt);
-			const float tenneyGain = 1.f / (1.f + tenneyBias * 0.45f * mCachedChosen[k].tenney);
+			// Exponential Tenney attenuation preserves pure octaves (tenney=0) while cleanly taming 7-limit+ cross-products
+			const float tenneyGain = std::pow(2.f, -tenneyBias * 0.38f * mCachedChosen[k].tenney);
 			const float a = tiltGain * tenneyGain;
 			mActiveAmps[k] = a;
 			sumSq += a * a;
@@ -463,13 +490,91 @@ struct XLimitMonzoVCO : Module {
 		for (int k = 0; k < mCachedChosenCount; k++) {
 			mActiveAmps[k] *= norm;
 		}
+		mRoughDirty = true;
+	}
+
+	void computeVoiceRoughnessTargets(int channels, uint16_t activeMask, bool deRoughOn) {
+		const int nP = mNumPartials;
+		if (!deRoughOn) {
+			for (int c = 0; c < channels; c++) {
+				mRoughTarget[c].fill(1.f);
+			}
+			mRoughSettled = false;
+			return;
+		}
+
+		for (int c = 0; c < channels; c++) {
+			mRoughTarget[c][0] = 1.f; // Always preserve fundamental 1/1
+			const float f0c = mCachedFreq0[c];
+			float origSq = mActiveAmps[0] * mActiveAmps[0];
+			float newSq = origSq;
+
+			for (int k = 1; k < nP; k++) {
+				const float a1 = mActiveAmps[k];
+				if (a1 <= 1e-5f) {
+					mRoughTarget[c][k] = 1.f;
+					continue;
+				}
+				const float f1 = f0c * mActiveRatios[k];
+				float rough = 0.f;
+
+				// 1. Inter-voice Plomp-Levelt roughness against all other currently active voices
+				for (int c2 = 0; c2 < channels; c2++) {
+					if (c2 == c || ((activeMask >> c2) & 1u) == 0u)
+						continue;
+					const float f0Other = mCachedFreq0[c2];
+					for (int k2 = 0; k2 < nP; k2++) {
+						const float a2 = mActiveAmps[k2];
+						if (a2 <= 1e-5f)
+							continue;
+						const float f2 = f0Other * mActiveRatios[k2];
+						const float fMin = (f1 < f2) ? f1 : f2;
+						if (std::fabs(f1 - f2) > 0.35f * fMin)
+							continue;
+						rough += plompLeveltPair(f1, f2, 1.f, a2);
+					}
+				}
+
+				// 2. Intra-voice self-roughness against harmonically simpler partials (tames 14/15, 20/21, 35/36)
+				const float tn1 = mCachedChosen[k].tenney;
+				for (int k2 = 0; k2 < nP; k2++) {
+					if (k2 == k)
+						continue;
+					const float tn2 = mCachedChosen[k2].tenney;
+					if (tn2 > tn1 + 1e-4f || (std::fabs(tn2 - tn1) <= 1e-4f && k2 > k))
+						continue;
+					const float a2 = mActiveAmps[k2];
+					if (a2 <= 1e-5f)
+						continue;
+					const float f2 = f0c * mActiveRatios[k2];
+					const float fMin = (f1 < f2) ? f1 : f2;
+					if (std::fabs(f1 - f2) > 0.25f * fMin)
+						continue;
+					rough += 0.65f * plompLeveltPair(f1, f2, 1.f, a2);
+				}
+
+				const float g = clamp(1.f / (1.f + 3.4f * rough), 0.08f, 1.f);
+				mRoughTarget[c][k] = g;
+				origSq += a1 * a1;
+				newSq += (a1 * g) * (a1 * g);
+			}
+
+			// Gentle RMS makeup (max +2.6 dB) so toggling De-Rough stays level-matched
+			const float makeup = (newSq > 1e-6f) ? clamp(std::sqrt(origSq / newSq), 1.f, 1.35f) : 1.f;
+			if (makeup > 1.001f) {
+				for (int k = 0; k < nP; k++) {
+					mRoughTarget[c][k] *= makeup;
+				}
+			}
+		}
+		mRoughSettled = false;
 	}
 
 	void rebuildChannelCache(int c, float freq0, float dt) {
 		int cnt = 0;
 		const int nP = mNumPartials;
 		for (int k = 0; k < nP; k++) {
-			const float amp = mSmoothedAmps[k];
+			const float amp = mSmoothedAmps[k] * mRoughSmooth[c][k];
 			if (amp <= 1e-5f)
 				continue;
 			const float fkHz = freq0 * mSmoothedRatios[k];
@@ -489,6 +594,17 @@ struct XLimitMonzoVCO : Module {
 		const AutotunerExpanderMessage* expMsg = findAdjacentAutotuner();
 		const bool linked = (expMsg != nullptr);
 		lights[LINK_LIGHT].setBrightness(linked ? 1.f : 0.f);
+
+		const bool deRoughOn = (params[DEROUGH_PARAM].getValue() >= 0.5f);
+		lights[DEROUGH_LIGHT].setBrightness(deRoughOn ? 1.f : 0.f);
+		if (linked) {
+			mExpanderGateConnected = expMsg->gateConnected;
+			mExpanderActiveMask = expMsg->activeMask;
+		}
+		else {
+			mExpanderGateConnected = false;
+			mExpanderActiveMask = 0xFFFFu;
+		}
 
 		const int latticeMode = clamp(static_cast<int>(std::round(params[LATTICE_PARAM].getValue())), 0, NUM_LATTICE_MODES - 1);
 
@@ -609,7 +725,8 @@ struct XLimitMonzoVCO : Module {
 	}
 
 	void process(const ProcessArgs& args) override {
-		if (mParamDivider.process()) {
+		const bool ctrlTick = mParamDivider.process();
+		if (ctrlTick) {
 			updateSpectrumIfNeeded();
 		}
 
@@ -646,10 +763,19 @@ struct XLimitMonzoVCO : Module {
 
 		float minV = 1e9f;
 		std::array<float, PORT_MAX_CHANNELS> chVolts{};
+		std::array<bool, PORT_MAX_CHANNELS> chPitchChanged{};
+		bool anyPitchChanged = false;
 		for (int c = 0; c < channels; c++) {
 			const float v = inputs[VOCT_INPUT].getPolyVoltage(c);
 			chVolts[c] = v;
 			if (v < minV) minV = v;
+			const float pitchSum = clamp(v + pitchOct, -6.f, 7.f);
+			if (pitchSum != mCachedPitchSum[c]) {
+				mCachedPitchSum[c] = pitchSum;
+				mCachedFreq0[c] = dsp::FREQ_C4 * std::pow(2.f, pitchSum);
+				chPitchChanged[c] = true;
+				anyPitchChanged = true;
+			}
 		}
 		if (channels > 1) {
 			int ivCnt = 0;
@@ -665,17 +791,47 @@ struct XLimitMonzoVCO : Module {
 			mActiveIntervalCount.store(0, std::memory_order_release);
 		}
 
+		// Control-rate adaptive polyphonic Plomp-Levelt roughness damping
+		bool roughMoved = false;
+		if (ctrlTick || anyPitchChanged) {
+			const bool deRoughOn = (params[DEROUGH_PARAM].getValue() >= 0.5f);
+			const uint16_t activeMask = mExpanderGateConnected
+				? mExpanderActiveMask
+				: static_cast<uint16_t>((channels >= 16) ? 0xFFFFu : ((1u << channels) - 1u));
+			if (mRoughDirty || anyPitchChanged || deRoughOn != mLastDeRough
+				|| channels != mLastRoughChannels || activeMask != mLastRoughMask) {
+				computeVoiceRoughnessTargets(channels, activeMask, deRoughOn);
+				mRoughDirty = false;
+				mLastDeRough = deRoughOn;
+				mLastRoughChannels = channels;
+				mLastRoughMask = activeMask;
+			}
+		}
+		if (ctrlTick && !mRoughSettled) {
+			const float rAlpha = clamp(static_cast<float>(PARAM_CHECK_DIV) * dt * 38.f, 0.f, 1.f);
+			float maxDelta = 0.f;
+			const int nP = mNumPartials;
+			for (int c = 0; c < channels; c++) {
+				for (int k = 0; k < nP; k++) {
+					const float dg = mRoughTarget[c][k] - mRoughSmooth[c][k];
+					mRoughSmooth[c][k] += rAlpha * dg;
+					maxDelta = std::max(maxDelta, std::fabs(dg));
+				}
+			}
+			roughMoved = true;
+			if (maxDelta < 1e-4f) {
+				for (int c = 0; c < channels; c++) {
+					mRoughSmooth[c] = mRoughTarget[c];
+				}
+				mRoughSettled = true;
+			}
+		}
+
 		float mixSum = 0.f;
 		const float mixScale = 1.f / std::sqrt(static_cast<float>(channels));
 
 		for (int c = 0; c < channels; c++) {
-			const float pitchSum = clamp(chVolts[c] + pitchOct, -6.f, 7.f);
-			const bool pitchChanged = (pitchSum != mCachedPitchSum[c]);
-			if (pitchChanged) {
-				mCachedPitchSum[c] = pitchSum;
-				mCachedFreq0[c] = dsp::FREQ_C4 * std::pow(2.f, pitchSum);
-			}
-			if (pitchChanged || spectrumMoved || dtChanged) {
+			if (chPitchChanged[c] || spectrumMoved || roughMoved || dtChanged) {
 				rebuildChannelCache(c, mCachedFreq0[c], dt);
 			}
 
@@ -840,7 +996,10 @@ struct MonzoOledContent : Widget {
 			nvgText(args.vg, plotX + plotW * 0.5f, h - mm2px(1.4f), curveLbl, nullptr);
 
 			nvgTextAlign(args.vg, NVG_ALIGN_RIGHT | NVG_ALIGN_BOTTOM);
-			nvgText(args.vg, plotX + plotW, h - mm2px(1.4f), (mTenneyMetric == 2) ? "3/1" : "2/1", nullptr);
+			const int eqPrime = ignoredPrimeForTenneyMetric(mTenneyMetric);
+			char eqBuf[16];
+			std::snprintf(eqBuf, sizeof(eqBuf), "%d/1", (eqPrime >= 2) ? eqPrime : 2);
+			nvgText(args.vg, plotX + plotW, h - mm2px(1.4f), eqBuf, nullptr);
 		}
 	}
 };
@@ -950,7 +1109,8 @@ struct MonzoOledDisplay : Widget {
 				mContent->mLinked = mModule->mUiLinked;
 				mContent->mTenneyMetric = mModule->mUiTenneyMetric;
 				mContent->mLatticeMode = mModule->mUiLatticeMode;
-				const float spanOct = (mContent->mTenneyMetric == 2) ? std::log2(3.f) : 1.f;
+				const int eqPrime = ignoredPrimeForTenneyMetric(mContent->mTenneyMetric);
+				const float spanOct = std::log2(static_cast<float>((eqPrime >= 2) ? eqPrime : 2));
 				const float refF0 = (mContent->mLatticeMode == XLimitMonzoVCO::LATTICE_SUBHARMONIC) ? 523.2511f : 261.6256f;
 				computeDissonanceCurve(mContent->mRatios.data(), mContent->mAmps.data(),
 					mContent->mNumPartials, refF0, spanOct, mContent->mCurve);
@@ -1147,7 +1307,7 @@ struct XLimitMonzoVCOWidget : ModuleWidget {
 		oled->setModule(module);
 		addChild(oled);
 
-		// Right side Row 1: Link Latch + Lattice Mode Dropdown
+		// Right side Row 1: Link Latch + Lattice Mode Dropdown + De-Rough Latch
 		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<GreenLight>>>(
 			mm2px(Vec(79.0f, 69.5f)), module, XLimitMonzoVCO::LINK_PARAM, XLimitMonzoVCO::LINK_LIGHT));
 
@@ -1158,10 +1318,13 @@ struct XLimitMonzoVCOWidget : ModuleWidget {
 			"Full lattice (signed e, experimental)"
 		};
 		LatticeDrop* latDrop = createParamCentered<LatticeDrop>(
-			mm2px(Vec(112.1f, 69.5f)), module, XLimitMonzoVCO::LATTICE_PARAM);
-		latDrop->configure(Vec(50.8f, 6.2f), XLimitMonzoVCO::LATTICE_PARAM, 3,
+			mm2px(Vec(105.2f, 69.5f)), module, XLimitMonzoVCO::LATTICE_PARAM);
+		latDrop->configure(Vec(38.0f, 6.2f), XLimitMonzoVCO::LATTICE_PARAM, 3,
 			XLimitMonzoVCO::LATTICE_OVERTONE, "Lattice mode", latShort, latMenu);
 		addParam(latDrop);
+
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<YellowLight>>>(
+			mm2px(Vec(131.6f, 69.5f)), module, XLimitMonzoVCO::DEROUGH_PARAM, XLimitMonzoVCO::DEROUGH_LIGHT));
 
 		// Right side Row 2: 4 Tone/Lattice Trimpots
 		addParam(createParamCentered<Trimpot>(mm2px(Vec(81.5f, 85.0f)), module, XLimitMonzoVCO::PARTIALS_PARAM));

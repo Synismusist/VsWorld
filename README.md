@@ -48,8 +48,13 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
 - **Guess**: Searches within the configured `±cents` window (`1..150 cents`, shown in the inline OLED) around each input pitch and picks the monzo with the smallest **Tenney harmonic distance** to the root.
   - **Chord Harmony Dropdown** *(inline OLED dropdown on the Guess row)*:
     - **Root only (`ROOT ONLY`)**: Standard single-voice Guess relative to `Root`.
-    - **Chord + Root (`CHORD + ROOT`, default)**: Jointly optimizes all active polyphonic voices **plus the root** to minimize total pairwise Tenney harmonic distance (e.g., retuning `9/8` to `10/9` in a D-minor chord over C to eliminate the `40/27` wolf fifth).
-    - **Chord Free (`CHORD FREE`)**: Optimizes pairwise Tenney distance **purely between the played voices** without pulling toward the root (with closest-pitch tie-breaking) — ideal for free modulations into distant keys.
+    - **Chord + Root (`CHORD + ROOT`)**: Jointly optimizes all active polyphonic voices **plus the root** to minimize total pairwise Tenney harmonic distance (e.g., retuning `9/8` to `10/9` in a D-minor chord over C to eliminate the `40/27` wolf fifth).
+    - **Chord Free (`CHORD FREE`, default)**: Optimizes pairwise Tenney distance **purely between the played voices** without pulling toward the root (with closest-pitch tie-breaking) — ideal for free modulations into distant keys.
+  - **Tenney Metric Dropdown** *(inline OLED dropdown directly below Chord Harmony)*:
+    - **Octave 2:1 (`OCTAVE 2:1`, default)**: Octave-equivalent ($\sum_{p \neq 2} |e_p|\log_2 p$) — ignores prime `2` so chords produce the exact same ratios in every octave.
+    - **Tritave 3:1 (`TRITAVE 3:1`)**: Tritave-equivalent ($\sum_{p \neq 3} |e_p|\log_2 p$) — ignores prime `3` for Bohlen-Pierce and other tritave-repeating non-octave scales.
+    - **Prime-Equivalents `5:1` – `19:1` (`EQUIV 5:1` … `EQUIV 19:1`)**: Ignores the chosen prime (`5, 7, 11, 13, 17, 19`) as the equave for exotic non-octave lattices.
+    - **Full Primes (`FULL PRIMES`)**: Full Tenney height ($\sum_{p} |e_p|\log_2 p$) — includes all primes.
 - **Remap**: Maps incoming keyboard steps (`1..100 keys/octave`, shown in the inline OLED) sequentially onto the sorted scale steps around `0 V`, making non-12-tone scales directly playable from a standard MIDI keyboard. *(Mutually exclusive with Guess.)*
 
 ### Tuning Circle Display
@@ -83,10 +88,6 @@ Right-click the module to configure:
   - **Follow Rack (default)** — follows VCV Rack's *View → Use dark panels if available* setting
   - **Dark**
   - **Light**
-- **Tenney metric** *(applies to Guess & Chord Harmony)*:
-  - **Octave-equivalent (ignore prime 2, default)** — treats octaves (`2:1`) as harmonically equivalent ($\sum_{p \neq 2} |e_p|\log_2 p$) so chords produce the exact same ratios in every octave
-  - **Tritave-equivalent (ignore prime 3, Bohlen-Pierce)** — treats tritaves (`3:1`) as harmonically equivalent ($\sum_{p \neq 3} |e_p|\log_2 p$) for Bohlen-Pierce and other tritave-repeating non-octave scales
-  - **Full Tenney height (all primes)** — classic equave-dependent Tenney height ($\sum_{p} |e_p|\log_2 p$)
 - **Monzo table limit** *(shows live table size & RAM usage)*:
   - **1,000,000 (`1e6`, max ~24 MB RAM, default)**
   - **10,000,000 (`1e7`, max ~240 MB RAM)**
@@ -176,5 +177,6 @@ A 16-voice polyphonic additive VCO that derives its partial spectrum directly fr
   - **Overtone (`OVERTONE`, default)**: Pure upward overtones ($\prod R_i^{e_i}$, e.g. `1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 15, 16…` for 5-limit or `1, 3, 5, 7, 9, 15, 21…` for Bohlen-Pierce).
   - **Subharmonic (`SUBHARMONIC`)**: True acoustic undertones below the fundamental ($1, 1/2, 1/3, 1/4, 1/5, 1/6…$, Trautonium / Partch utonality with automatic subsonic fadeout below 28 Hz).
   - **Full Lattice (`FULL LATTICE`)**: Mixed positive and negative exponents for experimental bell-like / chordal microtonal timbres.
-- **Controls:** 8 generator rows (`a`, `b`, `Depth`), `Link`, `Partials` (`4..24`), `Spread` (`0..200c` minimum spacing + `Spr CV`), `Tilt` (+ `Tlt CV`), `Tenney` (simplicity weighting), `Pitch`, `Fine`.
+- **De-Rough (`De-Rough`, default on):** Adaptive polyphonic **Plomp-Levelt roughness damping** per voice & partial. Automatically attenuates only the partials that beat against currently held voices (or upper intra-voice clusters like `14/15`, `20/21`, `35/36`) while leaving pure consonant intervals (such as `7/4` harmonic sevenths) ringing at full brightness. When linked to **X-Limit JI Autotuner** with `Gate` connected, only currently held voices participate.
+- **Controls:** 8 generator rows (`a`, `b`, `Depth`), `Link`, `De-Rough`, `Partials` (`4..24`), `Spread` (`0..200c` Tenney-prioritized minimum spacing + `Spr CV`), `Tilt` (+ `Tlt CV`), `Tenney` (octave/tritave-equivalent simplicity weighting), `Pitch`, `Fine`.
 - **Outputs:** `Poly` and `Mix` (±5 V).

@@ -1,5 +1,6 @@
 #include "plugin.hpp"
 #include "VsWorldExpander.hpp"
+#include "VsWorldUi.hpp"
 
 #include <algorithm>
 #include <array>
@@ -82,6 +83,7 @@ struct XLimitJIAutotuner : Module {
 		IMAGE_PARAM,
 
 		NONE_PARAM,
+		TENNEY_METRIC_PARAM,
 		PARAMS_LEN
 	};
 	enum InputId {
@@ -154,7 +156,13 @@ struct XLimitJIAutotuner : Module {
 		TENNEY_OCTAVE_EQUIV = 0,
 		TENNEY_FULL = 1,
 		TENNEY_TRITAVE_EQUIV = 2,
-		NUM_TENNEY_METRICS = 3
+		TENNEY_PRIME5_EQUIV = 3,
+		TENNEY_PRIME7_EQUIV = 4,
+		TENNEY_PRIME11_EQUIV = 5,
+		TENNEY_PRIME13_EQUIV = 6,
+		TENNEY_PRIME17_EQUIV = 7,
+		TENNEY_PRIME19_EQUIV = 8,
+		NUM_TENNEY_METRICS = 9
 	};
 
 	std::atomic<int> mMonzoLimitIndex{0};
@@ -213,7 +221,7 @@ struct XLimitJIAutotuner : Module {
 	dsp::ClockDivider mParamDivider;
 
 	ProcessMode mActiveMode = MODE_GUESS;
-	ChordMode mChordMode = CHORD_WITH_ROOT;
+	ChordMode mChordMode = CHORD_FREE;
 	double mGuessBoundsOct = 50.0 / 1200.0;
 	double mRemapKeysPerOct = 12.0;
 
@@ -235,6 +243,8 @@ struct XLimitJIAutotuner : Module {
 	vsworld::AutotunerExpanderMessage mRightExpanderMsg[2]{};
 	uint64_t mLastPublishedExpanderVersion = 0;
 	float mLastPublishedExpanderRoot = -999.f;
+	bool mLastPublishedExpanderGate = false;
+	uint16_t mLastPublishedExpanderMask = 0xFFFFu;
 
 	XLimitJIAutotuner() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -267,10 +277,21 @@ struct XLimitJIAutotuner : Module {
 		configSwitch(GUESS_PARAM, 0.f, 1.f, 1.f, "Guess correct pitch by choosing monzo with smallest tenney harmonic distance to root", {"No", "Yes"});
 		configParam(GUESSBOUND_PARAM, 1.f, 150.f, 50.f, "Pitch bounds for guessing in +-cents");
 		paramQuantities[GUESSBOUND_PARAM]->snapEnabled = true;
-		configSwitch(EUCLID_PARAM, 0.f, 2.f, 1.f, "Chord harmony (minimize pairwise Tenney distance)", {"Off (Root only)", "Chord + Root", "Chord Free (No Root)"});
+		configSwitch(EUCLID_PARAM, 0.f, 2.f, 2.f, "Chord harmony (minimize pairwise Tenney distance)", {"Off (Root only)", "Chord + Root", "Chord Free (No Root)"});
 
 		configSwitch(SPACE_PARAM, 0.f, 1.f, 0.f, "Tuning steps", {"Pitch space", "Frequency space"});
 		configSwitch(IMAGE_PARAM, 0.f, 1.f, 0.f, "Tuning circle", {"Circle (1 Octave)", "Spiral (3 Octaves)"});
+		configSwitch(TENNEY_METRIC_PARAM, 0.f, static_cast<float>(NUM_TENNEY_METRICS - 1), 0.f, "Tenney metric", {
+			"Octave-equivalent (2:1)",
+			"Full (all primes)",
+			"Tritave-equivalent (3:1)",
+			"5:1-equivalent",
+			"7:1-equivalent",
+			"11:1-equivalent",
+			"13:1-equivalent",
+			"17:1-equivalent",
+			"19:1-equivalent"
+		});
 
 		configLight(MONZO_LIGHT, "Monzo overfill");
 		lights[MONZO_LIGHT].setBrightness(0.f);
@@ -290,9 +311,12 @@ struct XLimitJIAutotuner : Module {
 		mParamDivider.setDivision(PARAM_CHECK_DIV);
 	}
 
-	void publishExpanderMessage(float rootF) {
+	void publishExpanderMessage(float rootF, bool gateConnected, uint16_t activeMask) {
 		const uint64_t ver = mScaleVersion.load(std::memory_order_relaxed);
-		if (ver == mLastPublishedExpanderVersion && rootF == mLastPublishedExpanderRoot) {
+		if (ver == mLastPublishedExpanderVersion
+			&& rootF == mLastPublishedExpanderRoot
+			&& gateConnected == mLastPublishedExpanderGate
+			&& activeMask == mLastPublishedExpanderMask) {
 			return;
 		}
 		auto fillMsg = [&](vsworld::AutotunerExpanderMessage* msg) {
@@ -300,6 +324,8 @@ struct XLimitJIAutotuner : Module {
 			msg->scaleVersion = ver;
 			msg->tenneyMetric = getTenneyMetric();
 			msg->rootVoltage = rootF;
+			msg->gateConnected = gateConnected;
+			msg->activeMask = activeMask;
 			for (int i = 0; i < NUM_GENERATORS; i++) {
 				msg->h[i] = static_cast<int>(mCurrParams[i]);
 				msg->s[i] = static_cast<int>(mCurrParams[8 + i]);
@@ -313,6 +339,8 @@ struct XLimitJIAutotuner : Module {
 		rightExpander.requestMessageFlip();
 		mLastPublishedExpanderVersion = ver;
 		mLastPublishedExpanderRoot = rootF;
+		mLastPublishedExpanderGate = gateConnected;
+		mLastPublishedExpanderMask = activeMask;
 	}
 
 	void onReset(const ResetEvent& e) override {
@@ -362,11 +390,13 @@ struct XLimitJIAutotuner : Module {
 	}
 
 	int getTenneyMetric() const {
-		return clamp(mTenneyMetric.load(std::memory_order_relaxed), 0, NUM_TENNEY_METRICS - 1);
+		return clamp(static_cast<int>(std::round(params[TENNEY_METRIC_PARAM].value)), 0, NUM_TENNEY_METRICS - 1);
 	}
 
 	void setTenneyMetric(int metric) {
-		mTenneyMetric.store(clamp(metric, 0, NUM_TENNEY_METRICS - 1), std::memory_order_relaxed);
+		int clamped = clamp(metric, 0, NUM_TENNEY_METRICS - 1);
+		mTenneyMetric.store(clamped, std::memory_order_relaxed);
+		params[TENNEY_METRIC_PARAM].setValue(static_cast<float>(clamped));
 		mForceParamCheck.store(true, std::memory_order_release);
 	}
 
@@ -612,9 +642,7 @@ struct XLimitJIAutotuner : Module {
 	}
 
 	bool buildVoltageList(int tenneyMetric) {
-		const int ignoredPrime = (tenneyMetric == TENNEY_OCTAVE_EQUIV) ? 2
-			: (tenneyMetric == TENNEY_TRITAVE_EQUIV) ? 3
-			: 0;
+		const int ignoredPrime = vsworld::ignoredPrimeForTenneyMetric(tenneyMetric);
 		const float* hPtr = &mCurrParams[0];
 		const float* sPtr = &mCurrParams[8];
 		const float* lbPtr = &mCurrParams[16];
@@ -1279,7 +1307,6 @@ struct XLimitJIAutotuner : Module {
 		outputs[VOUT_OUTPUT].setChannels(channels);
 
 		const float rootF = inputs[ROOT_INPUT].getVoltage();
-		publishExpanderMessage(rootF);
 		const double baseVoltage = static_cast<double>(rootF);
 		const uint64_t scaleVersion = mScaleVersion.load(std::memory_order_relaxed);
 		const ProcessMode mode = mActiveMode;
@@ -1308,6 +1335,8 @@ struct XLimitJIAutotuner : Module {
 				activeIdx[activeCount++] = c;
 			}
 		}
+
+		publishExpanderMessage(rootF, gateConnected, activeMask);
 
 		const bool maskChanged = (gateConnected != mCachedGateConnected)
 			|| (activeMask != mCachedActiveMask)
@@ -2080,6 +2109,20 @@ struct AutotunerPanel : SvgPanel {
 		SvgPanel::setBackground(XLimitJIAutotuner::resolveDarkTheme(mModule) ? mDarkSvg : mLightSvg);
 		SvgPanel::step();
 	}
+
+	void draw(const DrawArgs& args) override {
+		if (XLimitJIAutotuner::resolveDarkTheme(mModule)) {
+			vsworld::drawCosmicBackdrop(args.vg, box.size.x, box.size.y, 0);
+		}
+		SvgPanel::draw(args);
+	}
+
+	void drawLayer(const DrawArgs& args, int layer) override {
+		if (layer == 1 && XLimitJIAutotuner::resolveDarkTheme(mModule)) {
+			vsworld::drawCosmicTwinkles(args.vg, box.size.x, box.size.y, 0);
+		}
+		SvgPanel::drawLayer(args, layer);
+	}
 };
 
 struct AutotunerScrew : SvgScrew {
@@ -2290,7 +2333,7 @@ struct ModeReadoutsBezel : Widget {
 	bool mIsDark = true;
 
 	void draw(const DrawArgs& args) override {
-		const float pillW = mm2px(11.4f);
+		const float pillW = mm2px(12.0f);
 		const float pillH = mm2px(6.2f);
 		const float x = mm2px(0.2f);
 		OledPillHelper::drawSlot(args.vg, x, mm2px(104.5f - 100.5f) - pillH * 0.5f, pillW, pillH, mIsDark);
@@ -2311,7 +2354,7 @@ struct ModeReadoutsText : Widget {
 			return;
 		}
 
-		const float cx = mm2px(0.2f + 11.4f * 0.5f);
+		const float cx = mm2px(0.2f + 12.0f * 0.5f);
 		const float guessCy = mm2px(104.5f - 100.5f);
 		const float remapCy = mm2px(117.2f - 100.5f);
 
@@ -2342,7 +2385,7 @@ struct ModeReadoutsDisplay : Widget {
 	int mLastRemapKeys = -1;
 
 	ModeReadoutsDisplay() {
-		box.size = mm2px(Vec(11.8f, 21.0f));
+		box.size = mm2px(Vec(12.4f, 21.0f));
 
 		mBezelFb = new FramebufferWidget;
 		mBezelWidget = new ModeReadoutsBezel;
@@ -2402,7 +2445,7 @@ struct ModeReadoutsDisplay : Widget {
 
 struct ChordModeDropdown : ParamWidget {
 	ChordModeDropdown() {
-		box.size = mm2px(Vec(24.3f, 6.2f));
+		box.size = mm2px(Vec(26.0f, 6.2f));
 	}
 
 	void draw(const DrawArgs& args) override {
@@ -2419,7 +2462,7 @@ struct ChordModeDropdown : ParamWidget {
 				auto* mod = static_cast<XLimitJIAutotuner*>(module);
 				bool isDark = XLimitJIAutotuner::resolveDarkTheme(mod);
 				bool guessOn = mod ? (mod->params[XLimitJIAutotuner::GUESS_PARAM].getValue() == 1.f) : true;
-				int val = 1;
+				int val = 2;
 				if (mod) {
 					val = clamp(static_cast<int>(std::round(mod->params[XLimitJIAutotuner::EUCLID_PARAM].getValue())), 0, 2);
 				}
@@ -2470,14 +2513,121 @@ struct ChordModeDropdown : ParamWidget {
 				menu->addChild(createMenuLabel("Chord harmony"));
 				static const char* labels[3] = {
 					"Root only",
-					"Chord + Root (default)",
-					"Chord Free (No Root)"
+					"Chord + Root",
+					"Chord Free (No Root, default)"
 				};
 				int cur = clamp(static_cast<int>(std::round(pq->getValue())), 0, 2);
 				for (int i = 0; i < 3; i++) {
 					menu->addChild(createCheckMenuItem(labels[i], "",
 						[=]() { return cur == i; },
 						[=]() { pq->setValue(static_cast<float>(i)); }
+					));
+				}
+			}
+			e.consume(this);
+			return;
+		}
+		ParamWidget::onButton(e);
+	}
+};
+
+
+struct TenneyMetricDropdown : ParamWidget {
+	TenneyMetricDropdown() {
+		box.size = mm2px(Vec(26.0f, 6.2f));
+	}
+
+	void draw(const DrawArgs& args) override {
+		auto* mod = static_cast<XLimitJIAutotuner*>(module);
+		bool isDark = XLimitJIAutotuner::resolveDarkTheme(mod);
+		OledPillHelper::drawSlot(args.vg, 0.f, 0.f, box.size.x, box.size.y, isDark);
+		ParamWidget::draw(args);
+	}
+
+	void drawLayer(const DrawArgs& args, int layer) override {
+		if (layer == 1) {
+			std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+			if (font) {
+				auto* mod = static_cast<XLimitJIAutotuner*>(module);
+				bool isDark = XLimitJIAutotuner::resolveDarkTheme(mod);
+				int val = XLimitJIAutotuner::TENNEY_OCTAVE_EQUIV;
+				if (mod) {
+					val = mod->getTenneyMetric();
+				}
+
+				const char* label = "OCTAVE 2:1";
+				switch (val) {
+					case XLimitJIAutotuner::TENNEY_OCTAVE_EQUIV:  label = "OCTAVE 2:1"; break;
+					case XLimitJIAutotuner::TENNEY_TRITAVE_EQUIV: label = "TRITAVE 3:1"; break;
+					case XLimitJIAutotuner::TENNEY_PRIME5_EQUIV:  label = "EQUIV 5:1"; break;
+					case XLimitJIAutotuner::TENNEY_PRIME7_EQUIV:  label = "EQUIV 7:1"; break;
+					case XLimitJIAutotuner::TENNEY_PRIME11_EQUIV: label = "EQUIV 11:1"; break;
+					case XLimitJIAutotuner::TENNEY_PRIME13_EQUIV: label = "EQUIV 13:1"; break;
+					case XLimitJIAutotuner::TENNEY_PRIME17_EQUIV: label = "EQUIV 17:1"; break;
+					case XLimitJIAutotuner::TENNEY_PRIME19_EQUIV: label = "EQUIV 19:1"; break;
+					case XLimitJIAutotuner::TENNEY_FULL:          label = "FULL PRIMES"; break;
+					default: break;
+				}
+
+				NVGcolor col;
+				if (val == XLimitJIAutotuner::TENNEY_FULL) {
+					col = nvgRGBA(255, 190, 75, 245);
+				}
+				else if (val != XLimitJIAutotuner::TENNEY_OCTAVE_EQUIV) {
+					col = nvgRGBA(125, 225, 255, 245);
+				}
+				else {
+					col = isDark ? nvgRGBA(242, 230, 255, 245) : nvgRGBA(232, 242, 255, 245);
+				}
+
+				const float caretMargin = mm2px(3.2f);
+				const float textCx = (box.size.x - caretMargin) * 0.5f + mm2px(0.4f);
+				const float cy = box.size.y * 0.5f;
+				float fontSize = (val == XLimitJIAutotuner::TENNEY_TRITAVE_EQUIV || val == XLimitJIAutotuner::TENNEY_FULL) ? 8.9f : 9.2f;
+				OledPillHelper::drawCenteredText(args.vg, font->handle, textCx, cy, label, fontSize, col);
+
+				const float ax = box.size.x - mm2px(2.0f);
+				const float ay = cy;
+				const float aw = mm2px(0.95f);
+				const float ah = mm2px(0.62f);
+				nvgBeginPath(args.vg);
+				nvgMoveTo(args.vg, ax - aw, ay - ah * 0.6f);
+				nvgLineTo(args.vg, ax + aw, ay - ah * 0.6f);
+				nvgLineTo(args.vg, ax, ay + ah);
+				nvgClosePath(args.vg);
+				nvgFillColor(args.vg, col);
+				nvgFill(args.vg);
+			}
+		}
+		ParamWidget::drawLayer(args, layer);
+	}
+
+	void onButton(const ButtonEvent& e) override {
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && (e.mods & RACK_MOD_MASK) == 0) {
+			engine::ParamQuantity* pq = getParamQuantity();
+			if (pq) {
+				ui::Menu* menu = createMenu();
+				menu->addChild(createMenuLabel("Tenney metric"));
+				struct MetricOpt {
+					int value;
+					const char* label;
+				};
+				static const MetricOpt opts[XLimitJIAutotuner::NUM_TENNEY_METRICS] = {
+					{XLimitJIAutotuner::TENNEY_OCTAVE_EQUIV,  "Octave-equivalent (2:1, default)"},
+					{XLimitJIAutotuner::TENNEY_TRITAVE_EQUIV, "Tritave-equivalent (3:1, Bohlen-Pierce)"},
+					{XLimitJIAutotuner::TENNEY_PRIME5_EQUIV,  "5:1-equivalent (ignore prime 5)"},
+					{XLimitJIAutotuner::TENNEY_PRIME7_EQUIV,  "7:1-equivalent (ignore prime 7)"},
+					{XLimitJIAutotuner::TENNEY_PRIME11_EQUIV, "11:1-equivalent (ignore prime 11)"},
+					{XLimitJIAutotuner::TENNEY_PRIME13_EQUIV, "13:1-equivalent (ignore prime 13)"},
+					{XLimitJIAutotuner::TENNEY_PRIME17_EQUIV, "17:1-equivalent (ignore prime 17)"},
+					{XLimitJIAutotuner::TENNEY_PRIME19_EQUIV, "19:1-equivalent (ignore prime 19)"},
+					{XLimitJIAutotuner::TENNEY_FULL,          "Full Tenney (all primes)"}
+				};
+				int cur = clamp(static_cast<int>(std::round(pq->getValue())), 0, XLimitJIAutotuner::NUM_TENNEY_METRICS - 1);
+				for (const auto& opt : opts) {
+					menu->addChild(createCheckMenuItem(opt.label, "",
+						[=]() { return cur == opt.value; },
+						[=]() { pq->setValue(static_cast<float>(opt.value)); }
 					));
 				}
 			}
@@ -2508,7 +2658,7 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		rowReadouts->setModule(module);
 		addChild(rowReadouts);
 
-		ModeReadoutsDisplay* modeReadouts = createWidget<ModeReadoutsDisplay>(mm2px(Vec(64.0f, 100.5f)));
+		ModeReadoutsDisplay* modeReadouts = createWidget<ModeReadoutsDisplay>(mm2px(Vec(69.0f, 100.5f)));
 		modeReadouts->setModule(module);
 		addChild(modeReadouts);
 
@@ -2525,7 +2675,7 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(26.0f, 111.5f)), module, XLimitJIAutotuner::GATE_INPUT));
 		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(40.2f, 111.5f)), module, XLimitJIAutotuner::ROOT_INPUT));
 
-		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(113.2f, 111.5f)), module, XLimitJIAutotuner::VOUT_OUTPUT));
+		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(125.0f, 111.5f)), module, XLimitJIAutotuner::VOUT_OUTPUT));
 
 		addChild(createLightCentered<MediumLight<RedLight>>(mm2px(Vec(89.2f, 14.35f)), module, XLimitJIAutotuner::MONZO_LIGHT));
 
@@ -2534,12 +2684,13 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		myWidget->setModule(module);
 		addChild(myWidget);
 
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(51.2f, 117.2f)), module, XLimitJIAutotuner::REMAP_PARAM, XLimitJIAutotuner::REMAP_LIGHT));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(59.8f, 117.2f)), module, XLimitJIAutotuner::REMAPKEYS_PARAM));
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(54.2f, 117.2f)), module, XLimitJIAutotuner::REMAP_PARAM, XLimitJIAutotuner::REMAP_LIGHT));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(63.7f, 117.2f)), module, XLimitJIAutotuner::REMAPKEYS_PARAM));
 
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(51.2f, 104.5f)), module, XLimitJIAutotuner::GUESS_PARAM, XLimitJIAutotuner::GUESS_LIGHT));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(59.8f, 104.5f)), module, XLimitJIAutotuner::GUESSBOUND_PARAM));
-		addParam(createParamCentered<ChordModeDropdown>(mm2px(Vec(77.2f + 24.3f * 0.5f, 104.5f)), module, XLimitJIAutotuner::EUCLID_PARAM));
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(54.2f, 104.5f)), module, XLimitJIAutotuner::GUESS_PARAM, XLimitJIAutotuner::GUESS_LIGHT));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(63.7f, 104.5f)), module, XLimitJIAutotuner::GUESSBOUND_PARAM));
+		addParam(createParamCentered<ChordModeDropdown>(mm2px(Vec(86.2f + 26.0f * 0.5f, 104.5f)), module, XLimitJIAutotuner::EUCLID_PARAM));
+		addParam(createParamCentered<TenneyMetricDropdown>(mm2px(Vec(86.2f + 26.0f * 0.5f, 117.2f)), module, XLimitJIAutotuner::TENNEY_METRIC_PARAM));
 
 		addParam(createLightParamCentered<VCVLightLatch<SmallSimpleLight<WhiteLight>>>(mm2px(Vec(163.8f, 25.9f)), module, XLimitJIAutotuner::SPACE_PARAM, XLimitJIAutotuner::SPACE_LIGHT));
 		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(132.2f, 57.5f)), module, XLimitJIAutotuner::IMAGE_PARAM, XLimitJIAutotuner::IMAGE_LIGHT));
@@ -2554,33 +2705,6 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		menu->addChild(createIndexPtrSubmenuItem("Panel theme",
 			{"Follow Rack (default)", "Dark", "Light"},
 			&module->mPanelTheme
-		));
-
-		static const char* metricRightLabels[XLimitJIAutotuner::NUM_TENNEY_METRICS] = {
-			"Octave-equiv.",
-			"Full (all primes)",
-			"Tritave-equiv."
-		};
-		menu->addChild(createSubmenuItem("Tenney metric",
-			metricRightLabels[module->getTenneyMetric()],
-			[=](Menu* subMenu) {
-				struct MetricOption {
-					int value;
-					const char* label;
-				};
-				static const MetricOption options[XLimitJIAutotuner::NUM_TENNEY_METRICS] = {
-					{XLimitJIAutotuner::TENNEY_OCTAVE_EQUIV, "Octave-equivalent (ignore prime 2, default)"},
-					{XLimitJIAutotuner::TENNEY_TRITAVE_EQUIV, "Tritave-equivalent (ignore prime 3, Bohlen-Pierce)"},
-					{XLimitJIAutotuner::TENNEY_FULL, "Full Tenney height (all primes)"}
-				};
-				int curMetric = module->getTenneyMetric();
-				for (const auto& opt : options) {
-					subMenu->addChild(createCheckMenuItem(opt.label, "",
-						[=]() { return curMetric == opt.value; },
-						[=]() { module->setTenneyMetric(opt.value); }
-					));
-				}
-			}
 		));
 
 		static const char* limitRightLabels[XLimitJIAutotuner::NUM_MONZO_LIMITS] = {
