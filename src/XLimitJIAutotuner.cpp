@@ -129,14 +129,6 @@ struct XLimitJIAutotuner : Module {
 		CHORD_FREE = 2
 	};
 
-	enum PanelTheme {
-		THEME_RACK = 0,
-		THEME_DARK = 1,
-		THEME_LIGHT = 2
-	};
-
-	int mPanelTheme = THEME_RACK;
-
 	struct Monzo {
 		double pitch = 0.0;
 		float tenney = 0.f;
@@ -245,6 +237,8 @@ struct XLimitJIAutotuner : Module {
 	float mLastPublishedExpanderRoot = -999.f;
 	bool mLastPublishedExpanderGate = false;
 	uint16_t mLastPublishedExpanderMask = 0xFFFFu;
+	int mLastPublishedExpanderChannels = -1;
+	std::array<float, PORT_MAX_CHANNELS> mLastPublishedExpanderVout{};
 
 	XLimitJIAutotuner() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -311,12 +305,22 @@ struct XLimitJIAutotuner : Module {
 		mParamDivider.setDivision(PARAM_CHECK_DIV);
 	}
 
-	void publishExpanderMessage(float rootF, bool gateConnected, uint16_t activeMask) {
+	void publishExpanderMessage(float rootF, bool gateConnected, uint16_t activeMask, int channels) {
 		const uint64_t ver = mScaleVersion.load(std::memory_order_relaxed);
-		if (ver == mLastPublishedExpanderVersion
-			&& rootF == mLastPublishedExpanderRoot
-			&& gateConnected == mLastPublishedExpanderGate
-			&& activeMask == mLastPublishedExpanderMask) {
+		bool changed = (ver != mLastPublishedExpanderVersion)
+			|| (rootF != mLastPublishedExpanderRoot)
+			|| (gateConnected != mLastPublishedExpanderGate)
+			|| (activeMask != mLastPublishedExpanderMask)
+			|| (channels != mLastPublishedExpanderChannels);
+		if (!changed) {
+			for (int c = 0; c < channels; c++) {
+				if (mCachedVout[c] != mLastPublishedExpanderVout[c]) {
+					changed = true;
+					break;
+				}
+			}
+		}
+		if (!changed) {
 			return;
 		}
 		auto fillMsg = [&](vsworld::AutotunerExpanderMessage* msg) {
@@ -326,6 +330,10 @@ struct XLimitJIAutotuner : Module {
 			msg->rootVoltage = rootF;
 			msg->gateConnected = gateConnected;
 			msg->activeMask = activeMask;
+			msg->voutChannels = channels;
+			for (int c = 0; c < channels; c++) {
+				msg->vout[c] = mCachedVout[c];
+			}
 			for (int i = 0; i < NUM_GENERATORS; i++) {
 				msg->h[i] = static_cast<int>(mCurrParams[i]);
 				msg->s[i] = static_cast<int>(mCurrParams[8 + i]);
@@ -341,6 +349,10 @@ struct XLimitJIAutotuner : Module {
 		mLastPublishedExpanderRoot = rootF;
 		mLastPublishedExpanderGate = gateConnected;
 		mLastPublishedExpanderMask = activeMask;
+		mLastPublishedExpanderChannels = channels;
+		for (int c = 0; c < channels; c++) {
+			mLastPublishedExpanderVout[c] = mCachedVout[c];
+		}
 	}
 
 	void onReset(const ResetEvent& e) override {
@@ -355,17 +367,12 @@ struct XLimitJIAutotuner : Module {
 
 	json_t* dataToJson() override {
 		json_t* rootJ = json_object();
-		json_object_set_new(rootJ, "panelTheme", json_integer(mPanelTheme));
 		json_object_set_new(rootJ, "monzoLimit", json_integer(getMonzoLimitIndex()));
 		json_object_set_new(rootJ, "tenneyMetric", json_integer(getTenneyMetric()));
 		return rootJ;
 	}
 
 	void dataFromJson(json_t* rootJ) override {
-		json_t* themeJ = json_object_get(rootJ, "panelTheme");
-		if (themeJ) {
-			mPanelTheme = clamp(static_cast<int>(json_integer_value(themeJ)), 0, 2);
-		}
 		json_t* limitJ = json_object_get(rootJ, "monzoLimit");
 		if (limitJ) {
 			setMonzoLimitIndex(static_cast<int>(json_integer_value(limitJ)));
@@ -405,15 +412,11 @@ struct XLimitJIAutotuner : Module {
 	}
 
 	bool isDarkTheme() const {
-		if (mPanelTheme == THEME_DARK)
-			return true;
-		if (mPanelTheme == THEME_LIGHT)
-			return false;
-		return settings::preferDarkPanels;
+		return vsworld::resolveDark(getGlobalPanelTheme());
 	}
 
-	static bool resolveDarkTheme(const XLimitJIAutotuner* module) {
-		return module ? module->isDarkTheme() : settings::preferDarkPanels;
+	static bool resolveDarkTheme(const XLimitJIAutotuner*) {
+		return vsworld::resolveDark(getGlobalPanelTheme());
 	}
 
 	float getTuningSpace() {
@@ -1336,8 +1339,6 @@ struct XLimitJIAutotuner : Module {
 			}
 		}
 
-		publishExpanderMessage(rootF, gateConnected, activeMask);
-
 		const bool maskChanged = (gateConnected != mCachedGateConnected)
 			|| (activeMask != mCachedActiveMask)
 			|| (channels != mCachedChannels);
@@ -1365,6 +1366,7 @@ struct XLimitJIAutotuner : Module {
 				for (int c = 0; c < channels; c++) {
 					outputs[VOUT_OUTPUT].setVoltage(mCachedVout[c], c);
 				}
+				publishExpanderMessage(rootF, gateConnected, activeMask, channels);
 				return;
 			}
 
@@ -1409,6 +1411,7 @@ struct XLimitJIAutotuner : Module {
 			mCachedChannels = channels;
 			mCachedActiveMask = activeMask;
 			mCachedGateConnected = gateConnected;
+			publishExpanderMessage(rootF, gateConnected, activeMask, channels);
 			return;
 		}
 
@@ -1473,6 +1476,7 @@ struct XLimitJIAutotuner : Module {
 		mCachedChannels = channels;
 		mCachedActiveMask = activeMask;
 		mCachedGateConnected = gateConnected;
+		publishExpanderMessage(rootF, gateConnected, activeMask, channels);
 	}
 };
 
@@ -2133,7 +2137,7 @@ struct AutotunerScrew : SvgScrew {
 	AutotunerScrew() {
 		mLightSvg = Svg::load(asset::system("res/ComponentLibrary/ScrewSilver.svg"));
 		mDarkSvg = Svg::load(asset::system("res/ComponentLibrary/ScrewBlack.svg"));
-		SvgScrew::setSvg(settings::preferDarkPanels ? mDarkSvg : mLightSvg);
+		SvgScrew::setSvg(XLimitJIAutotuner::resolveDarkTheme(nullptr) ? mDarkSvg : mLightSvg);
 	}
 
 	void setModule(XLimitJIAutotuner* module) {
@@ -2154,7 +2158,7 @@ struct AutotunerPort : SvgPort {
 	AutotunerPort() {
 		mLightSvg = Svg::load(asset::system("res/ComponentLibrary/PJ301M.svg"));
 		mDarkSvg = Svg::load(asset::system("res/ComponentLibrary/PJ301M-dark.svg"));
-		SvgPort::setSvg(settings::preferDarkPanels ? mDarkSvg : mLightSvg);
+		SvgPort::setSvg(XLimitJIAutotuner::resolveDarkTheme(nullptr) ? mDarkSvg : mLightSvg);
 	}
 
 	void step() override {
@@ -2702,10 +2706,7 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 			return;
 
 		menu->addChild(new MenuSeparator);
-		menu->addChild(createIndexPtrSubmenuItem("Panel theme",
-			{"Follow Rack (default)", "Dark", "Light"},
-			&module->mPanelTheme
-		));
+		vsworld::appendGlobalPanelThemeMenu(menu);
 
 		static const char* limitRightLabels[XLimitJIAutotuner::NUM_MONZO_LIMITS] = {
 			"1e6 (~24 MB)",

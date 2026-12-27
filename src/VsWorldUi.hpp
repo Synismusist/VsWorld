@@ -530,8 +530,28 @@ inline bool resolveDark(int panelTheme) {
 }
 
 template <typename TModule>
-inline bool resolveModuleDark(const TModule* mod) {
-	return mod ? resolveDark(mod->mPanelTheme) : settings::preferDarkPanels;
+inline bool resolveModuleDark(const TModule*) {
+	return resolveDark(getGlobalPanelTheme());
+}
+
+inline void appendGlobalPanelThemeMenu(Menu* menu) {
+	static const char* labels[3] = {
+		"Follow Rack (default)",
+		"Dark",
+		"Light"
+	};
+	int cur = getGlobalPanelTheme();
+	menu->addChild(createSubmenuItem("Panel theme (global)", labels[cur],
+		[=](Menu* subMenu) {
+			int curTheme = getGlobalPanelTheme();
+			for (int i = 0; i < 3; i++) {
+				subMenu->addChild(createCheckMenuItem(labels[i], "",
+					[=]() { return curTheme == i; },
+					[=]() { setGlobalPanelTheme(i); }
+				));
+			}
+		}
+	));
 }
 
 // Self-illuminating FramebufferWidget that glows on layer 1 (bright even when Room brightness is dimmed).
@@ -591,7 +611,7 @@ struct VsScrew : SvgScrew {
 	VsScrew() {
 		mLightSvg = Svg::load(asset::system("res/ComponentLibrary/ScrewSilver.svg"));
 		mDarkSvg = Svg::load(asset::system("res/ComponentLibrary/ScrewBlack.svg"));
-		SvgScrew::setSvg(settings::preferDarkPanels ? mDarkSvg : mLightSvg);
+		SvgScrew::setSvg(resolveDark(getGlobalPanelTheme()) ? mDarkSvg : mLightSvg);
 	}
 
 	void setModule(TModule* module) {
@@ -613,7 +633,7 @@ struct VsPort : SvgPort {
 	VsPort() {
 		mLightSvg = Svg::load(asset::system("res/ComponentLibrary/PJ301M.svg"));
 		mDarkSvg = Svg::load(asset::system("res/ComponentLibrary/PJ301M-dark.svg"));
-		SvgPort::setSvg(settings::preferDarkPanels ? mDarkSvg : mLightSvg);
+		SvgPort::setSvg(resolveDark(getGlobalPanelTheme()) ? mDarkSvg : mLightSvg);
 	}
 
 	void step() override {

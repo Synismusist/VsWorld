@@ -84,7 +84,7 @@ Presets are organized into 8 categories under *Preset → Factory presets*:
 
 Right-click the module to configure:
 
-- **Panel theme**:
+- **Panel theme (global)** *(applies to all V's World modules and persists in `VsWorld.json`)*:
   - **Follow Rack (default)** — follows VCV Rack's *View → Use dark panels if available* setting
   - **Dark**
   - **Light**
@@ -171,7 +171,7 @@ For more background on 5-limit and X-limit just intonation, check out this artic
 
 A 16-voice polyphonic additive VCO that derives its partial spectrum directly from a **Monzo lattice**, filtered by **Tenney harmonic height** and minimum cent spacing (`Spread`) so the timbre matches your just intonation tuning system without muddy partial clumping.
 
-- **Automatic VCV Expander Link (`Link`):** Place **X-Limit Monzo VCO** directly to the **left or right** of **X-Limit JI Autotuner** and the OLED turns green (`LINKED TO AUTOTUNER`), automatically inheriting all 8 active generators, bounds, and Tenney metric (including Octave-equivalent and Tritave-equivalent for Bohlen-Pierce).
+- **Automatic VCV Expander Link (`Link`):** Place **X-Limit Monzo VCO** directly to the **left or right** of **X-Limit JI Autotuner** and the OLED turns green (`LINKED TO AUTOTUNER`), automatically inheriting all 8 active generators, bounds, Tenney metric (2:1–19:1), polyphonic `Gate` activity, **and the quantized polyphonic `V/Oct` output** (normalled whenever `V/Oct` on the VCO is unplugged — patching a cable into `V/Oct` overrides it).
 - **Standalone 8-Row Table:** When not docked next to an Autotuner (or when `Link` is toggled off), use all 8 built-in generator rows (`a/b` up to `1024` + `Depth`, aligned 1-to-1 with X-Limit JI Autotuner).
 - **Lattice Mode Dropdown** *(on-panel OLED dropdown)*:
   - **Overtone (`OVERTONE`, default)**: Pure upward overtones ($\prod R_i^{e_i}$, e.g. `1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 15, 16…` for 5-limit or `1, 3, 5, 7, 9, 15, 21…` for Bohlen-Pierce).

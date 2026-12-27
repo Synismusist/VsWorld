@@ -98,7 +98,6 @@ struct XLimitMonzoVCO : Module {
 		float tenney;
 	};
 
-	int mPanelTheme = THEME_RACK;
 	int mNumPartials = 16;
 
 	std::array<float, MAX_PARTIALS> mActiveRatios{};
@@ -197,7 +196,7 @@ struct XLimitMonzoVCO : Module {
 		configLight(DEROUGH_LIGHT, "De-Rough Active");
 		lights[DEROUGH_LIGHT].setBrightness(1.f);
 
-		configInput(VOCT_INPUT, "V/Oct");
+		configInput(VOCT_INPUT, "V/Oct (normalled from linked X-Limit JI Autotuner when unplugged)");
 		configInput(TILT_CV_INPUT, "Tilt CV");
 		configInput(SPREAD_CV_INPUT, "Spread CV");
 		configOutput(POLY_OUTPUT, "Polyphonic Audio");
@@ -221,19 +220,6 @@ struct XLimitMonzoVCO : Module {
 		}
 
 		mParamDivider.setDivision(PARAM_CHECK_DIV);
-	}
-
-	json_t* dataToJson() override {
-		json_t* rootJ = json_object();
-		json_object_set_new(rootJ, "panelTheme", json_integer(mPanelTheme));
-		return rootJ;
-	}
-
-	void dataFromJson(json_t* rootJ) override {
-		json_t* themeJ = json_object_get(rootJ, "panelTheme");
-		if (themeJ) {
-			mPanelTheme = clamp(static_cast<int>(json_integer_value(themeJ)), 0, 2);
-		}
 	}
 
 	const AutotunerExpanderMessage* findAdjacentAutotuner() {
@@ -730,7 +716,11 @@ struct XLimitMonzoVCO : Module {
 			updateSpectrumIfNeeded();
 		}
 
-		const int channels = std::max(1, inputs[VOCT_INPUT].getChannels());
+		const AutotunerExpanderMessage* liveExp = findAdjacentAutotuner();
+		const bool useExpVoct = (!inputs[VOCT_INPUT].isConnected() && liveExp != nullptr);
+		const int channels = useExpVoct
+			? clamp(liveExp->voutChannels, 1, PORT_MAX_CHANNELS)
+			: std::max(1, inputs[VOCT_INPUT].getChannels());
 		outputs[POLY_OUTPUT].setChannels(channels);
 
 		const float pitchOct = params[PITCH_PARAM].getValue() + params[FINE_PARAM].getValue() / 12.f;
@@ -766,7 +756,7 @@ struct XLimitMonzoVCO : Module {
 		std::array<bool, PORT_MAX_CHANNELS> chPitchChanged{};
 		bool anyPitchChanged = false;
 		for (int c = 0; c < channels; c++) {
-			const float v = inputs[VOCT_INPUT].getPolyVoltage(c);
+			const float v = useExpVoct ? liveExp->vout[c] : inputs[VOCT_INPUT].getPolyVoltage(c);
 			chVolts[c] = v;
 			if (v < minV) minV = v;
 			const float pitchSum = clamp(v + pitchOct, -6.f, 7.f);
@@ -1350,10 +1340,7 @@ struct XLimitMonzoVCOWidget : ModuleWidget {
 			return;
 
 		menu->addChild(new MenuSeparator);
-		menu->addChild(createIndexPtrSubmenuItem("Panel theme",
-			{"Follow Rack (default)", "Dark", "Light"},
-			&module->mPanelTheme
-		));
+		vsworld::appendGlobalPanelThemeMenu(menu);
 	}
 };
 

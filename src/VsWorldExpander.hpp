@@ -14,6 +14,8 @@ struct AutotunerExpanderMessage {
 	float rootVoltage = 0.f;
 	bool gateConnected = false;
 	uint16_t activeMask = 0xFFFFu;
+	int voutChannels = 1;
+	std::array<float, 16> vout{};
 	std::array<int, EXPANDER_NUM_GENERATORS> h{{ 2, 3, 5, 7, 11, 13, 17, 19 }};
 	std::array<int, EXPANDER_NUM_GENERATORS> s{{ 1, 1, 1, 1, 1, 1, 1, 1 }};
 	std::array<int, EXPANDER_NUM_GENERATORS> lb{{ 0, 0, 0, 0, 0, 0, 0, 0 }};
