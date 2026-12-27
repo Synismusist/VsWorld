@@ -2,6 +2,7 @@
 
 #include <rack.hpp>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -172,8 +173,7 @@ inline void getAvoidBoxes(int slot, const MmBox*& outBoxes, int& outCount) {
 		{  4.2f, 10.8f, 168.5f,  17.9f }, // header
 		{  4.2f, 21.1f, 168.5f,  93.9f }, // 72 mm panoramic Graph OLED
 		{  4.2f, 99.6f,  48.4f, 122.9f }, // In box
-		{ 50.5f, 99.6f,  73.0f, 124.0f }, // 2x2 Editor knobs
-		{ 75.5f, 99.6f, 106.0f, 124.0f }, // Tuning & Quantizer dropdowns
+		{ 49.8f, 99.6f, 106.2f, 124.0f }, // Step/Len + Root/Chord + Tuning/Quantizer
 		{107.2f, 99.6f, 134.6f, 122.9f }, // Out box
 		{ 56.0f,  2.5f, 118.0f,   9.5f }, // Title
 		{137.0f,107.8f, 167.2f, 115.4f }, // V's World + icon
@@ -735,22 +735,32 @@ inline const std::vector<TwinkleStar>& getTwinkleStars(int slot) {
 
 } // namespace cosmic
 
-inline void drawCosmicTwinkles(NVGcontext* vg, float w, float h, int slot) {
+inline uint32_t nextTwinkleInstanceSeed() {
+	static std::atomic<uint32_t> counter{1u};
+	return counter.fetch_add(1u, std::memory_order_relaxed);
+}
+
+inline void drawCosmicTwinkles(NVGcontext* vg, float w, float h, int slot, uint32_t instanceSeed = 0u) {
 	const auto& stars = cosmic::getTwinkleStars(slot);
 	if (stars.empty()) {
 		return;
 	}
 
-	// Strictly at most one glint per >= 5 seconds (epoch = 7.5 s, jitter <= 1.2 s -> min gap 6.3 s).
-	// Offset slot 1 by half an epoch so Autotuner & Monzo VCO never flash in lockstep.
+	// Strictly at most one glint per >= 5 seconds per module instance (epoch = 7.5 s, jitter <= 1.2 s -> min gap 6.3 s).
+	// Golden-ratio phase staggering per widget instance ensures even multiple identical modules (e.g. two Monzo VCOs)
+	// never flash at the same time or on the same star.
 	const double epochLen = 7.5;
-	const double slotOffset = (slot == 1) ? 2.5 : ((slot == 2) ? 5.0 : 0.0);
-	const double shifted = rack::system::getTime() + slotOffset;
+	const uint32_t inst = (instanceSeed != 0u) ? instanceSeed : static_cast<uint32_t>(slot + 1);
+	const double phaseFrac = std::fmod(static_cast<double>(inst) * 0.6180339887498949, 1.0);
+	const double instOffset = phaseFrac * epochLen;
+	const double shifted = rack::system::getTime() + instOffset;
 	const int64_t epoch = static_cast<int64_t>(std::floor(shifted / epochLen));
 	const double epochT = shifted - static_cast<double>(epoch) * epochLen;
 
 	const uint32_t slotSalt = (slot == 1) ? 0x9E3779B9u : ((slot == 2) ? 0xC2B2AE35u : 0x517CC1B7u);
-	uint32_t hVal = static_cast<uint32_t>(epoch * 2654435761LL) ^ slotSalt;
+	uint32_t instSalt = (inst * 2246822519u) ^ 0x85EBCA6Bu;
+	cosmic::xorshift32(instSalt);
+	uint32_t hVal = static_cast<uint32_t>(epoch * 2654435761LL) ^ slotSalt ^ instSalt;
 	cosmic::xorshift32(hVal);
 	// ~25% of epochs stay completely calm for organic, unhurried spacing
 	if ((hVal & 3u) == 0u) {
@@ -888,9 +898,10 @@ struct VsPanel : SvgPanel {
 	std::shared_ptr<Svg> mLightSvg;
 	std::shared_ptr<Svg> mDarkSvg;
 	int mCosmicSlot = 1;
+	uint32_t mTwinkleSeed = 1u;
 
 	VsPanel(TModule* module, Plugin* plugin, const std::string& lightPath, const std::string& darkPath, int cosmicSlot = 1)
-		: mModule(module), mCosmicSlot(cosmicSlot) {
+		: mModule(module), mCosmicSlot(cosmicSlot), mTwinkleSeed(nextTwinkleInstanceSeed()) {
 		mLightSvg = Svg::load(asset::plugin(plugin, lightPath));
 		mDarkSvg = Svg::load(asset::plugin(plugin, darkPath));
 		SvgPanel::setBackground(resolveModuleDark(mModule) ? mDarkSvg : mLightSvg);
@@ -911,7 +922,7 @@ struct VsPanel : SvgPanel {
 	void drawLayer(const DrawArgs& args, int layer) override {
 		if (layer == 1 && resolveModuleDark(mModule)) {
 			drawCosmicStarGlow(args.vg, box.size.x, box.size.y, mCosmicSlot);
-			drawCosmicTwinkles(args.vg, box.size.x, box.size.y, mCosmicSlot);
+			drawCosmicTwinkles(args.vg, box.size.x, box.size.y, mCosmicSlot, mTwinkleSeed);
 		}
 		SvgPanel::drawLayer(args, layer);
 	}

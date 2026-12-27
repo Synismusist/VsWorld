@@ -2112,8 +2112,10 @@ struct AutotunerPanel : SvgPanel {
 	XLimitJIAutotuner* mModule = nullptr;
 	std::shared_ptr<Svg> mLightSvg;
 	std::shared_ptr<Svg> mDarkSvg;
+	uint32_t mTwinkleSeed = 1u;
 
-	AutotunerPanel(XLimitJIAutotuner* module) : mModule(module) {
+	AutotunerPanel(XLimitJIAutotuner* module)
+		: mModule(module), mTwinkleSeed(vsworld::nextTwinkleInstanceSeed()) {
 		mLightSvg = Svg::load(asset::plugin(pluginInstance, "res/XLimitJIAutotuner.svg"));
 		mDarkSvg = Svg::load(asset::plugin(pluginInstance, "res/XLimitJIAutotuner-dark.svg"));
 		SvgPanel::setBackground(XLimitJIAutotuner::resolveDarkTheme(mModule) ? mDarkSvg : mLightSvg);
@@ -2134,7 +2136,7 @@ struct AutotunerPanel : SvgPanel {
 	void drawLayer(const DrawArgs& args, int layer) override {
 		if (layer == 1 && XLimitJIAutotuner::resolveDarkTheme(mModule)) {
 			vsworld::drawCosmicStarGlow(args.vg, box.size.x, box.size.y, 0);
-			vsworld::drawCosmicTwinkles(args.vg, box.size.x, box.size.y, 0);
+			vsworld::drawCosmicTwinkles(args.vg, box.size.x, box.size.y, 0, mTwinkleSeed);
 		}
 		SvgPanel::drawLayer(args, layer);
 	}

@@ -1008,6 +1008,80 @@ struct ChordGraphDisplay : Widget {
 	}
 };
 
+struct ChordRootDropdown : ParamWidget {
+	ChordRootDropdown() {
+		box.size = mm2px(Vec(18.8f, 6.0f));
+	}
+
+	void draw(const DrawArgs& args) override {
+		auto* mod = static_cast<XLimitChordScales*>(module);
+		bool isDark = resolveModuleDark(mod);
+		drawOledPillSlot(args.vg, 0.f, 0.f, box.size.x, box.size.y, isDark);
+		ParamWidget::draw(args);
+	}
+
+	void drawLayer(const DrawArgs& args, int layer) override {
+		if (layer == 1) {
+			std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+			if (font) {
+				auto* mod = static_cast<XLimitChordScales*>(module);
+				bool isDark = resolveModuleDark(mod);
+				const bool isBp = mod && (static_cast<int>(std::round(mod->params[XLimitChordScales::TUNING_PARAM].getValue())) == TUNING_BP);
+				const int maxRoot = isBp ? 12 : 11;
+				int val = 2; // Preview default: D (Dm7)
+				if (mod) {
+					val = clamp(static_cast<int>(std::round(mod->params[XLimitChordScales::ROOT_PARAM].getValue())), 0, maxRoot);
+				}
+				const char* lbl = isBp ? BP13_NAMES[val] : ROOT12_NAMES[val];
+
+				const NVGcolor col = isDark ? nvgRGBA(255, 224, 130, 250) : nvgRGBA(232, 242, 255, 248);
+				const float caretMargin = mm2px(3.2f);
+				const float textCx = (box.size.x - caretMargin) * 0.5f + mm2px(0.4f);
+				const float cy = box.size.y * 0.5f;
+				drawOledCenteredText(args.vg, font->handle, textCx, cy, lbl, 9.6f, col);
+
+				const float ax = box.size.x - mm2px(2.0f);
+				const float ay = cy;
+				const float aw = mm2px(0.9f);
+				const float ah = mm2px(0.6f);
+				nvgBeginPath(args.vg);
+				nvgMoveTo(args.vg, ax - aw, ay - ah * 0.6f);
+				nvgLineTo(args.vg, ax + aw, ay - ah * 0.6f);
+				nvgLineTo(args.vg, ax, ay + ah);
+				nvgClosePath(args.vg);
+				nvgFillColor(args.vg, col);
+				nvgFill(args.vg);
+			}
+		}
+		ParamWidget::drawLayer(args, layer);
+	}
+
+	void onButton(const ButtonEvent& e) override {
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && (e.mods & RACK_MOD_MASK) == 0) {
+			engine::ParamQuantity* pq = getParamQuantity();
+			if (pq) {
+				auto* mod = static_cast<XLimitChordScales*>(module);
+				const bool isBp = mod && (static_cast<int>(std::round(mod->params[XLimitChordScales::TUNING_PARAM].getValue())) == TUNING_BP);
+				const int count = isBp ? 13 : 12;
+				int cur = clamp(static_cast<int>(std::round(pq->getValue())), 0, count - 1);
+
+				ui::Menu* menu = createMenu();
+				menu->addChild(createMenuLabel(isBp ? "Chord root (Bohlen-Pierce)" : "Chord root"));
+				for (int i = 0; i < count; i++) {
+					const char* lbl = isBp ? BP13_NAMES[i] : ROOT12_NAMES[i];
+					menu->addChild(createCheckMenuItem(lbl, "",
+						[=]() { return cur == i; },
+						[=]() { pq->setValue(static_cast<float>(i)); }
+					));
+				}
+			}
+			e.consume(this);
+			return;
+		}
+		ParamWidget::onButton(e);
+	}
+};
+
 struct XLimitChordScalesWidget : ModuleWidget {
 	using Screw = VsScrew<XLimitChordScales>;
 	using Port = VsPort<XLimitChordScales>;
@@ -1033,15 +1107,24 @@ struct XLimitChordScalesWidget : ModuleWidget {
 		graph->setModule(module);
 		addChild(graph);
 
-		// Bottom Row: 3-jack In box (matching Autotuner & Monzo VCO!), 2x2 Editor, Tuning/Tenney, 2-jack Out box
+		// Bottom Row: 3-jack In box, Step/Len Trimpots, Root/Chord Dropdowns, Tuning/Quantizer Dropdowns, 2-jack Out box
 		addInput(createInputCentered<Port>(mm2px(Vec(12.2f, 111.5f)), module, XLimitChordScales::CLK_INPUT));
 		addInput(createInputCentered<Port>(mm2px(Vec(26.3f, 111.5f)), module, XLimitChordScales::RST_INPUT));
 		addInput(createInputCentered<Port>(mm2px(Vec(40.4f, 111.5f)), module, XLimitChordScales::MELODY_INPUT));
 
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(55.5f, 104.2f)), module, XLimitChordScales::STEP_PARAM));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(67.5f, 104.2f)), module, XLimitChordScales::LENGTH_PARAM));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(55.5f, 116.5f)), module, XLimitChordScales::ROOT_PARAM));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(67.5f, 116.5f)), module, XLimitChordScales::CHORD_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(53.5f, 104.2f)), module, XLimitChordScales::STEP_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(53.5f, 116.5f)), module, XLimitChordScales::LENGTH_PARAM));
+
+		addParam(createParamCentered<ChordRootDropdown>(mm2px(Vec(68.5f, 104.2f)), module, XLimitChordScales::ROOT_PARAM));
+
+		static const char* chordShort[NUM_CHORD_QUALITIES] = {
+			"MAJ7", "MIN7", "DOM7", "m7b5", "DIM7", "7b9", "7ALT", "mM7",
+			"MAJ", "MIN", "SUS4", "AUG", "7-OTON", "7-UTON", "SUBMIN", "11-NEUT"
+		};
+		CsDrop* chordDrop = createParamCentered<CsDrop>(mm2px(Vec(68.5f, 116.5f)), module, XLimitChordScales::CHORD_PARAM);
+		chordDrop->configure(Vec(18.8f, 6.0f), XLimitChordScales::CHORD_PARAM, NUM_CHORD_QUALITIES,
+			CHORD_MIN7, "Chord quality", chordShort, CHORD_QUALITY_LONG);
+		addParam(chordDrop);
 
 		static const char* tunShort[NUM_TUNING_SYSTEMS] = {
 			"12-TET", "5-LIMIT JI", "7-LIMIT JI", "11-LIMIT JI", "13-LIMIT JI", "BOHLEN-P 3:1", "FREE X-LIM"
@@ -1055,8 +1138,8 @@ struct XLimitChordScalesWidget : ModuleWidget {
 			"Bohlen-Pierce (3:1 Tritave)",
 			"Free X-Limit (Emergent Tenney Lattice)"
 		};
-		CsDrop* tunDrop = createParamCentered<CsDrop>(mm2px(Vec(90.8f, 104.2f)), module, XLimitChordScales::TUNING_PARAM);
-		tunDrop->configure(Vec(28.0f, 6.0f), XLimitChordScales::TUNING_PARAM, NUM_TUNING_SYSTEMS,
+		CsDrop* tunDrop = createParamCentered<CsDrop>(mm2px(Vec(93.7f, 104.2f)), module, XLimitChordScales::TUNING_PARAM);
+		tunDrop->configure(Vec(24.0f, 6.0f), XLimitChordScales::TUNING_PARAM, NUM_TUNING_SYSTEMS,
 			TUNING_5LIM, "Tuning system", tunShort, tunMenu);
 		addParam(tunDrop);
 
@@ -1069,8 +1152,8 @@ struct XLimitChordScalesWidget : ModuleWidget {
 			"Chord tones only",
 			"No avoid notes"
 		};
-		CsDrop* qDrop = createParamCentered<CsDrop>(mm2px(Vec(90.8f, 116.5f)), module, XLimitChordScales::QUANT_PARAM);
-		qDrop->configure(Vec(28.0f, 6.0f), XLimitChordScales::QUANT_PARAM, NUM_QUANT_MODES,
+		CsDrop* qDrop = createParamCentered<CsDrop>(mm2px(Vec(93.7f, 116.5f)), module, XLimitChordScales::QUANT_PARAM);
+		qDrop->configure(Vec(24.0f, 6.0f), XLimitChordScales::QUANT_PARAM, NUM_QUANT_MODES,
 			QUANT_NEAREST, "Melody quantizer", qShort, qMenu);
 		addParam(qDrop);
 
