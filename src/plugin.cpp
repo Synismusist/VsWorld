@@ -57,6 +57,7 @@ void init(Plugin* p) {
 	// Add modules here
 	p->addModel(modelXLimitJIAutotuner);
 	p->addModel(modelXLimitMonzoVCO);
+	p->addModel(modelXLimitChordScales);
 	p->addModel(modelXLimitJIAutotunerLegacy);
 	p->addModel(modelXLimitJIVCO);
 

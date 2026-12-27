@@ -13,15 +13,16 @@ using namespace rack;
 
 // ---------------------------------------------------------------------------
 // Seamless 3D Cylindrical Simplex fBm Nebula + Stardust Backdrop (cached once)
-// Autotuner (slot 0: x in [0, 172.72]) and Monzo VCO (slot 1: x in [172.72, 345.44])
-// share one continuous 360-degree cylinder so both Autotuner|Monzo and Monzo|Autotuner
-// transition seamlessly across module borders with zero repetition or x-symmetry.
+// Autotuner (slot 0), Monzo VCO (slot 1), and Chord Scales (slot 2) all share one
+// continuous 360-degree 3-module cylinder (3 x 34 HP = 518.16 mm) so any adjacent pair
+// transitions seamlessly across module borders with zero repetition or x-symmetry.
 // ---------------------------------------------------------------------------
 namespace cosmic {
 
 static constexpr float AUTOTUNER_W_MM = 172.72f;
 static constexpr float MONZO_W_MM = 172.72f;
-static constexpr float TOTAL_W_MM = AUTOTUNER_W_MM + MONZO_W_MM;
+static constexpr float CHORD_W_MM = 172.72f;
+static constexpr float TOTAL_W_MM = AUTOTUNER_W_MM + MONZO_W_MM + CHORD_W_MM;
 static constexpr float PANEL_H_MM = 128.5f;
 
 inline float simplex3(float x, float y, float z) {
@@ -118,21 +119,158 @@ inline float rand01(uint32_t& s) {
 	return static_cast<float>(xorshift32(s) & 0x00FFFFFFu) * (1.f / 16777216.f);
 }
 
+struct MmBox {
+	float x0, y0, x1, y1;
+};
+
+inline bool inAnyMmBox(float x, float y, const MmBox* boxes, int count, float margin = 0.f) {
+	for (int i = 0; i < count; i++) {
+		if (x >= boxes[i].x0 - margin && x <= boxes[i].x1 + margin
+			&& y >= boxes[i].y0 - margin && y <= boxes[i].y1 + margin) {
+			return true;
+		}
+	}
+	return false;
+}
+
+inline void getAvoidBoxes(int slot, const MmBox*& outBoxes, int& outCount) {
+	// Avoid opaque panels, OLEDs, controls, stripes, screws, and text labels so emissive stars sit cleanly in open nebula
+	static const MmBox autoAvoid[] = {
+		{  4.2f, 10.8f, 168.5f,  17.9f }, // top headers
+		{  4.2f, 21.1f,  94.4f,  94.0f }, // 8-row table
+		{ 95.8f, 21.1f, 168.5f,  94.0f }, // Tuning Circle OLED
+		{  4.2f, 99.6f,  48.4f, 122.9f }, // In box
+		{ 50.0f, 99.6f, 113.5f, 124.2f }, // Guess / Remap / Chord / Tenney controls & labels
+		{115.0f, 99.6f, 134.6f, 122.9f }, // Out box
+		{ 58.0f,  2.5f, 115.0f,   9.5f }, // Title
+		{  5.0f, 94.0f,  68.0f,  99.2f }, // column labels
+		{137.0f,107.8f, 167.2f, 115.4f }, // V's World + icon
+		{  0.0f,  0.0f,  13.5f,  12.5f }, // top-left stripe & screw
+		{  0.0f, 49.5f,   4.8f,  88.5f }, // 3 lower-left stripes
+		{160.0f,  0.0f, 172.72f,  7.5f }, // top-right screw
+		{  0.0f,121.0f,  12.0f, 128.5f }, // bottom-left screw
+		{160.0f,121.0f, 172.72f,128.5f }  // bottom-right screw
+	};
+	static const MmBox monzoAvoid[] = {
+		{  4.2f, 10.8f, 168.5f,  17.9f }, // headers
+		{  4.2f, 21.1f,  70.8f,  94.0f }, // 8-row table
+		{ 73.6f, 21.1f, 168.5f,  55.2f }, // Wide Spectrum OLED
+		{ 73.5f, 56.5f, 168.5f,  69.0f }, // Link + Lattice dropdown + De-Rough
+		{ 74.5f, 70.5f, 168.5f,  98.5f }, // Pitch / Fine / FM + 4x2 Spectrum knobs & attenuverters
+		{  4.2f, 99.6f, 105.0f, 122.9f }, // 9-jack In box
+		{107.2f, 99.6f, 134.6f, 122.9f }, // Out box
+		{ 58.0f,  2.5f, 115.0f,   9.5f }, // Title
+		{  5.0f, 94.0f,  68.0f,  99.2f }, // column labels
+		{137.0f,107.8f, 167.2f, 115.4f }, // V's World + icon
+		{  0.0f,  0.0f,  13.5f,  12.5f }, // top-left stripe & screw
+		{  0.0f, 49.5f,   4.8f,  88.5f }, // 3 lower-left stripes
+		{160.0f,  0.0f, 172.72f,  7.5f }, // top-right screw
+		{  0.0f,121.0f,  12.0f, 128.5f }, // bottom-left screw
+		{160.0f,121.0f, 172.72f,128.5f }  // bottom-right screw
+	};
+	static const MmBox chordAvoid[] = {
+		{  4.2f, 10.8f, 168.5f,  17.9f }, // header
+		{  4.2f, 21.1f, 168.5f,  93.9f }, // 72 mm panoramic Graph OLED
+		{  4.2f, 99.6f,  48.4f, 122.9f }, // In box
+		{ 50.5f, 99.6f,  73.0f, 124.0f }, // 2x2 Editor knobs
+		{ 75.5f, 99.6f, 106.0f, 124.0f }, // Tuning & Quantizer dropdowns
+		{107.2f, 99.6f, 134.6f, 122.9f }, // Out box
+		{ 56.0f,  2.5f, 118.0f,   9.5f }, // Title
+		{137.0f,107.8f, 167.2f, 115.4f }, // V's World + icon
+		{  0.0f,  0.0f,  13.5f,  12.5f }, // top-left stripe & screw
+		{  0.0f, 49.5f,   4.8f,  88.5f }, // 3 lower-left stripes
+		{160.0f,  0.0f, 172.72f,  7.5f }, // top-right screw
+		{  0.0f,121.0f,  12.0f, 128.5f }, // bottom-left screw
+		{160.0f,121.0f, 172.72f,128.5f }  // bottom-right screw
+	};
+
+	if (slot == 0) {
+		outBoxes = autoAvoid;
+		outCount = static_cast<int>(sizeof(autoAvoid) / sizeof(autoAvoid[0]));
+	} else if (slot == 1) {
+		outBoxes = monzoAvoid;
+		outCount = static_cast<int>(sizeof(monzoAvoid) / sizeof(monzoAvoid[0]));
+	} else {
+		outBoxes = chordAvoid;
+		outCount = static_cast<int>(sizeof(chordAvoid) / sizeof(chordAvoid[0]));
+	}
+}
+
+inline void getNebulaAvoidBoxes(int slot, const MmBox*& outBoxes, int& outCount) {
+	// Only mask opaque panels/OLEDs/In-Out boxes/stripes so the subtle nebula glow flows seamlessly behind open-space text & knobs
+	static const MmBox autoNeb[] = {
+		{  4.4f, 11.0f, 168.3f,  17.7f }, // top headers
+		{  4.4f, 21.3f,  94.2f,  93.8f }, // 8-row table
+		{ 96.0f, 21.3f, 168.3f,  93.8f }, // Tuning Circle OLED
+		{  4.4f, 99.8f,  48.2f, 122.7f }, // In box
+		{115.2f, 99.8f, 134.4f, 122.7f }, // Out box
+		{  0.0f,  0.0f,  13.2f,  12.2f }, // top-left stripe & screw
+		{  0.0f, 49.8f,   4.7f,  88.2f }  // 3 lower-left stripes
+	};
+	static const MmBox monzoNeb[] = {
+		{  4.4f, 11.0f, 168.3f,  17.7f }, // headers
+		{  4.4f, 21.3f,  70.6f,  93.8f }, // 8-row table
+		{ 73.8f, 21.3f, 168.3f,  55.0f }, // Wide Spectrum OLED
+		{  4.4f, 99.8f,  48.2f, 122.7f }, // In box
+		{107.4f, 99.8f, 134.4f, 122.7f }, // Out box
+		{  0.0f,  0.0f,  13.2f,  12.2f }, // top-left stripe & screw
+		{  0.0f, 49.8f,   4.7f,  88.2f }  // 3 lower-left stripes
+	};
+	static const MmBox chordNeb[] = {
+		{  4.4f, 11.0f, 168.3f,  17.7f }, // header
+		{  4.4f, 21.3f, 168.3f,  93.7f }, // 72 mm panoramic Graph OLED
+		{  4.4f, 99.8f,  48.2f, 122.7f }, // In box
+		{107.4f, 99.8f, 134.4f, 122.7f }, // Out box
+		{  0.0f,  0.0f,  13.2f,  12.2f }, // top-left stripe & screw
+		{  0.0f, 49.8f,   4.7f,  88.2f }  // 3 lower-left stripes
+	};
+
+	if (slot == 0) {
+		outBoxes = autoNeb;
+		outCount = static_cast<int>(sizeof(autoNeb) / sizeof(autoNeb[0]));
+	} else if (slot == 1) {
+		outBoxes = monzoNeb;
+		outCount = static_cast<int>(sizeof(monzoNeb) / sizeof(monzoNeb[0]));
+	} else {
+		outBoxes = chordNeb;
+		outCount = static_cast<int>(sizeof(chordNeb) / sizeof(chordNeb[0]));
+	}
+}
+
+inline float openNebulaMask(float x, float y, const MmBox* boxes, int count, float fadeMm = 0.65f) {
+	float minDist = 1e9f;
+	for (int i = 0; i < count; i++) {
+		float dx = std::max(boxes[i].x0 - x, std::max(0.f, x - boxes[i].x1));
+		float dy = std::max(boxes[i].y0 - y, std::max(0.f, y - boxes[i].y1));
+		float d = std::sqrt(dx * dx + dy * dy);
+		if (d < minDist) {
+			minDist = d;
+			if (minDist <= 0.f) return 0.f;
+		}
+	}
+	float t = std::max(0.f, std::min(1.f, minDist / fadeMm));
+	return t * t * (3.f - 2.f * t);
+}
+
 struct CachedSlot {
 	NVGcontext* vg = nullptr;
 	int imageHandle = 0;
+	int nebulaGlowHandle = 0;
+	int starGlowHandle = 0;
+	int starBloomHandle = 0;
 };
 
-inline int getOrCreateTexture(NVGcontext* vg, int slot) {
-	static CachedSlot cache[2];
-	slot = (slot == 1) ? 1 : 0;
-	if (cache[slot].vg == vg && cache[slot].imageHandle > 0) {
-		return cache[slot].imageHandle;
+inline const CachedSlot& getOrCreateTextures(NVGcontext* vg, int slot) {
+	static CachedSlot cache[3];
+	slot = (slot >= 0 && slot <= 2) ? slot : 0;
+	if (cache[slot].vg == vg && cache[slot].imageHandle > 0 && cache[slot].nebulaGlowHandle > 0
+		&& cache[slot].starGlowHandle > 0 && cache[slot].starBloomHandle > 0) {
+		return cache[slot];
 	}
 
-	const float xStart = (slot == 0) ? 0.f : AUTOTUNER_W_MM;
-	const float wMm = (slot == 0) ? AUTOTUNER_W_MM : MONZO_W_MM;
-	const int texW = (slot == 0) ? 1020 : 840;
+	const float xStart = (slot == 0) ? 0.f : ((slot == 1) ? AUTOTUNER_W_MM : (AUTOTUNER_W_MM + MONZO_W_MM));
+	const float wMm = (slot == 0) ? AUTOTUNER_W_MM : ((slot == 1) ? MONZO_W_MM : CHORD_W_MM);
+	const int texW = 1020;
 	const int texH = 760;
 
 	// Compute smooth domain-warped 3D Cylindrical Simplex fBm at half resolution (fast ~6 ms once!)
@@ -221,23 +359,42 @@ inline int getOrCreateTexture(NVGcontext* vg, int slot) {
 		}
 	}
 
-	// Splat fine, calm cosmic stardust pinpoints directly onto retina buffer (no big LED-like blobs!)
+	// Emissive starlight buffers (drawn on VCV Rack layer 1 with NVG_LIGHTER additive bloom!)
+	// 1) Full-res crisp star cores & tight coronas
+	std::vector<float> glowR(texW * texH, 0.f);
+	std::vector<float> glowG(texW * texH, 0.f);
+	std::vector<float> glowB(texW * texH, 0.f);
+	std::vector<float> glowA(texW * texH, 0.f);
+	// 2) Half-res wide optical bloom halos (silky smooth GPU-upsampled starlight bloom!)
+	std::vector<float> bloomR(lowW * lowH, 0.f);
+	std::vector<float> bloomG(lowW * lowH, 0.f);
+	std::vector<float> bloomB(lowW * lowH, 0.f);
+	std::vector<float> bloomA(lowW * lowH, 0.f);
+
+	const MmBox* avoidBoxes = nullptr;
+	int avoidCount = 0;
+	getAvoidBoxes(slot, avoidBoxes, avoidCount);
+
+	// Splat luminous cosmic stars: subtle dust in crevices + glowing cores & real optical bloom in open nebula
 	static const float starPalette[8][3] = {
-		{226.f, 212.f, 255.f},
-		{248.f, 240.f, 255.f},
-		{242.f, 184.f, 106.f},
-		{228.f, 134.f,  84.f},
-		{232.f,  76.f, 112.f},
-		{196.f,  52.f,  88.f},
-		{106.f, 162.f, 234.f},
-		{188.f,  94.f, 232.f}
+		{232.f, 220.f, 255.f}, // starlight white-violet
+		{255.f, 248.f, 255.f}, // pure starlight white
+		{255.f, 198.f, 108.f}, // warm solar gold
+		{252.f, 146.f,  86.f}, // warm amber
+		{255.f,  88.f, 136.f}, // redshifted rose-crimson
+		{226.f,  68.f, 128.f}, // deep nebula magenta
+		{110.f, 182.f, 255.f}, // luminous sapphire-cyan
+		{208.f, 106.f, 255.f}  // radiant violet
 	};
 
-	uint32_t rng = (slot == 0) ? 0x56A1337Bu : 0x8C3D91E5u;
-	const int nStars = static_cast<int>(texW * texH * 0.0032f);
+	uint32_t rng = (slot == 0) ? 0x56A1337Bu : ((slot == 1) ? 0x8C3D91E5u : 0xD24F7A19u);
+	const int nStars = static_cast<int>(texW * texH * 0.0034f);
+	const float pxToMmX = wMm / static_cast<float>(texW);
+	const float pxToMmY = PANEL_H_MM / static_cast<float>(texH);
+
 	for (int s = 0; s < nStars; s++) {
-		float sx = 2.f + rand01(rng) * static_cast<float>(texW - 4);
-		float sy = 2.f + rand01(rng) * static_cast<float>(texH - 4);
+		float sx = 3.f + rand01(rng) * static_cast<float>(texW - 6);
+		float sy = 3.f + rand01(rng) * static_cast<float>(texH - 6);
 		int lx = std::max(0, std::min(lowW - 1, static_cast<int>(sx * 0.5f)));
 		int ly = std::max(0, std::min(lowH - 1, static_cast<int>(sy * 0.5f)));
 		// Organic clustering with Simplex nebula density
@@ -250,32 +407,114 @@ inline int getOrCreateTexture(NVGcontext* vg, int slot) {
 		float cb = starPalette[ci][2];
 
 		float tier = rand01(rng);
-		float rad = (tier < 0.84f) ? (0.50f + rand01(rng) * 0.45f) : (0.95f + rand01(rng) * 0.50f);
-		float alpha = (tier < 0.84f) ? (0.14f + rand01(rng) * 0.30f) : (0.28f + rand01(rng) * 0.32f);
-		float inv2Sig2 = 1.f / (2.f * (rad * 0.55f) * (rad * 0.55f));
-		int reach = static_cast<int>(std::ceil(rad * 2.f));
+		const bool isHero = (tier >= 0.90f);
+		const bool isMid  = (!isHero && tier >= 0.65f);
+		float rad = isHero ? (0.95f + rand01(rng) * 0.40f)
+			: (isMid ? (0.65f + rand01(rng) * 0.30f) : (0.46f + rand01(rng) * 0.32f));
+		float alpha = isHero ? (0.65f + rand01(rng) * 0.27f)
+			: (isMid ? (0.36f + rand01(rng) * 0.24f) : (0.16f + rand01(rng) * 0.22f));
 
-		int ix = static_cast<int>(sx);
-		int iy = static_cast<int>(sy);
-		int x0 = std::max(0, ix - reach);
-		int x1 = std::min(texW - 1, ix + reach);
-		int y0 = std::max(0, iy - reach);
-		int y1 = std::min(texH - 1, iy + reach);
+		const float xm = sx * pxToMmX;
+		const float ym = sy * pxToMmY;
+		const float marginMm = isHero ? 1.65f : (isMid ? 0.95f : 0.45f);
+		const bool inOpenNebula = !inAnyMmBox(xm, ym, avoidBoxes, avoidCount, marginMm);
 
-		for (int py = y0; py <= y1; py++) {
-			float dy = static_cast<float>(py) - sy;
-			for (int px = x0; px <= x1; px++) {
-				float dx = static_cast<float>(px) - sx;
-				float w = alpha * std::exp(-(dx * dx + dy * dy) * inv2Sig2);
-				int idx = py * texW + px;
-				bufR[idx] = bufR[idx] * (1.f - w) + cr * w;
-				bufG[idx] = bufG[idx] * (1.f - w) + cg * w;
-				bufB[idx] = bufB[idx] * (1.f - w) + cb * w;
+		if (inOpenNebula) {
+			// A) Crisp glowing core + tight inner corona on full-res starGlowHandle
+			float coreSig = rad * 0.54f;
+			float inv2Core = 1.f / (2.f * coreSig * coreSig);
+			float innerSig = isHero ? (rad * 1.85f) : (rad * 1.35f);
+			float inv2Inner = 1.f / (2.f * innerSig * innerSig);
+			float innerAlpha = isHero ? (alpha * 0.36f) : (isMid ? (alpha * 0.22f) : (alpha * 0.12f));
+			int reach = static_cast<int>(std::ceil(innerSig * 2.8f));
+
+			int ix = static_cast<int>(sx);
+			int iy = static_cast<int>(sy);
+			int x0 = std::max(0, ix - reach);
+			int x1 = std::min(texW - 1, ix + reach);
+			int y0 = std::max(0, iy - reach);
+			int y1 = std::min(texH - 1, iy + reach);
+
+			// White-hot core transitioning smoothly into star's saturated hue
+			float coreR = cr * 0.38f + 255.f * 0.62f;
+			float coreG = cg * 0.38f + 252.f * 0.62f;
+			float coreB = cb * 0.38f + 255.f * 0.62f;
+
+			for (int py = y0; py <= y1; py++) {
+				float dy = static_cast<float>(py) - sy;
+				for (int px = x0; px <= x1; px++) {
+					float dx = static_cast<float>(px) - sx;
+					float d2 = dx * dx + dy * dy;
+					float wc = alpha * std::exp(-d2 * inv2Core);
+					float wi = innerAlpha * std::exp(-d2 * inv2Inner);
+					float wt = wc + wi;
+					if (wt < 1e-4f) continue;
+					int idx = py * texW + px;
+					glowR[idx] += coreR * wc + cr * wi;
+					glowG[idx] += coreG * wc + cg * wi;
+					glowB[idx] += coreB * wc + cb * wi;
+					glowA[idx] += wt;
+				}
+			}
+
+			// B) Refined optical starlight bloom on half-res starBloomHandle (for hero & mid stars)
+			if (isHero || isMid) {
+				const float bx = sx * 0.5f;
+				const float by = sy * 0.5f;
+				const float bSig = isHero ? (2.0f + rand01(rng) * 1.6f) : (1.2f + rand01(rng) * 0.9f);
+				const float inv2B = 1.f / (2.f * bSig * bSig);
+				const float bAlpha = isHero ? (0.18f + rand01(rng) * 0.14f) : (0.08f + rand01(rng) * 0.07f);
+				const int bReach = static_cast<int>(std::ceil(bSig * 2.8f));
+
+				int bix = static_cast<int>(bx);
+				int biy = static_cast<int>(by);
+				int bx0 = std::max(0, bix - bReach);
+				int bx1 = std::min(lowW - 1, bix + bReach);
+				int by0 = std::max(0, biy - bReach);
+				int by1 = std::min(lowH - 1, biy + bReach);
+
+				for (int py = by0; py <= by1; py++) {
+					float dy = static_cast<float>(py) - by;
+					for (int px = bx0; px <= bx1; px++) {
+						float dx = static_cast<float>(px) - bx;
+						float wb = bAlpha * std::exp(-(dx * dx + dy * dy) * inv2B);
+						if (wb < 1e-4f) continue;
+						int idx = py * lowW + px;
+						bloomR[idx] += cr * wb;
+						bloomG[idx] += cg * wb;
+						bloomB[idx] += cb * wb;
+						bloomA[idx] += wb;
+					}
+				}
+			}
+		} else {
+			// Subtle layer-0 stardust inside crevices behind knobs/labels so no bald patches appear
+			float bgAlpha = alpha * 0.48f;
+			float inv2Sig2 = 1.f / (2.f * (rad * 0.55f) * (rad * 0.55f));
+			int reach = static_cast<int>(std::ceil(rad * 2.f));
+
+			int ix = static_cast<int>(sx);
+			int iy = static_cast<int>(sy);
+			int x0 = std::max(0, ix - reach);
+			int x1 = std::min(texW - 1, ix + reach);
+			int y0 = std::max(0, iy - reach);
+			int y1 = std::min(texH - 1, iy + reach);
+
+			for (int py = y0; py <= y1; py++) {
+				float dy = static_cast<float>(py) - sy;
+				for (int px = x0; px <= x1; px++) {
+					float dx = static_cast<float>(px) - sx;
+					float w = bgAlpha * std::exp(-(dx * dx + dy * dy) * inv2Sig2);
+					int idx = py * texW + px;
+					bufR[idx] = bufR[idx] * (1.f - w) + cr * w;
+					bufG[idx] = bufG[idx] * (1.f - w) + cg * w;
+					bufB[idx] = bufB[idx] * (1.f - w) + cb * w;
+				}
 			}
 		}
 	}
 
-	// Quantize to RGBA8 with 1-LSB ordered dither (zero banding!)
+	// Quantize textures to RGBA8 with 1-LSB ordered dither (zero banding!)
 	static const float bayer4[4][4] = {
 		{ 0.f/16.f,  8.f/16.f,  2.f/16.f, 10.f/16.f},
 		{12.f/16.f,  4.f/16.f, 14.f/16.f,  6.f/16.f},
@@ -284,7 +523,9 @@ inline int getOrCreateTexture(NVGcontext* vg, int slot) {
 	};
 
 	std::vector<uint8_t> rgba(texW * texH * 4);
+	std::vector<uint8_t> glowRgba(texW * texH * 4, 0);
 	for (int y = 0; y < texH; y++) {
+		const float ym = (static_cast<float>(y) + 0.5f) * pxToMmY;
 		for (int x = 0; x < texW; x++) {
 			int idx = y * texW + x;
 			float d = bayer4[y & 3][x & 3] - 0.5f;
@@ -292,19 +533,82 @@ inline int getOrCreateTexture(NVGcontext* vg, int slot) {
 			rgba[idx * 4 + 1] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, bufG[idx] + d)));
 			rgba[idx * 4 + 2] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, bufB[idx] + d)));
 			rgba[idx * 4 + 3] = 255;
+
+			float a = glowA[idx];
+			if (a > 0.002f) {
+				const float xm = (static_cast<float>(x) + 0.5f) * pxToMmX;
+				const float mask = openNebulaMask(xm, ym, avoidBoxes, avoidCount, 0.35f);
+				if (mask > 0.002f) {
+					float invA = 1.f / a;
+					glowRgba[idx * 4 + 0] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, glowR[idx] * invA)));
+					glowRgba[idx * 4 + 1] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, glowG[idx] * invA)));
+					glowRgba[idx * 4 + 2] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, glowB[idx] * invA)));
+					glowRgba[idx * 4 + 3] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, a * mask * 255.f + d)));
+				}
+			}
 		}
 	}
 
-	int handle = nvgCreateImageRGBA(vg, texW, texH, 0, rgba.data());
+	// Quantize half-res optical star bloom & subtle emissive cosmic nebula glow with smooth avoid-box falloff
+	std::vector<uint8_t> bloomRgba(lowW * lowH * 4, 0);
+	std::vector<uint8_t> nebGlowRgba(lowW * lowH * 4, 0);
+	const MmBox* nebAvoidBoxes = nullptr;
+	int nebAvoidCount = 0;
+	getNebulaAvoidBoxes(slot, nebAvoidBoxes, nebAvoidCount);
+	const float lowPxToMmX = wMm / static_cast<float>(lowW);
+	const float lowPxToMmY = PANEL_H_MM / static_cast<float>(lowH);
+	for (int y = 0; y < lowH; y++) {
+		const float ym = (static_cast<float>(y) + 0.5f) * lowPxToMmY;
+		for (int x = 0; x < lowW; x++) {
+			int idx = y * lowW + x;
+			const float xm = (static_cast<float>(x) + 0.5f) * lowPxToMmX;
+			const float d = bayer4[y & 3][x & 3] - 0.5f;
+
+			// 1) Gentle emissive cosmic nebula glow (flows seamlessly behind open-space text/knobs, masked only at opaque boxes)
+			const float nebMask = openNebulaMask(xm, ym, nebAvoidBoxes, nebAvoidCount, 1.35f);
+			if (nebMask > 0.002f) {
+				const float neb01 = lowNeb[idx];
+				const float nebEmit = neb01 * neb01 * neb01 * 0.28f * nebMask;
+				if (nebEmit > 0.003f) {
+					const float er = std::max(0.f, lowR[idx] - 15.f);
+					const float eg = std::max(0.f, lowG[idx] - 1.f);
+					const float eb = std::max(0.f, lowB[idx] - 23.f);
+					const float peak = std::max(1.f, std::max(er, std::max(eg, eb)));
+					const float scale = 220.f / peak;
+					nebGlowRgba[idx * 4 + 0] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, er * scale + d)));
+					nebGlowRgba[idx * 4 + 1] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, eg * scale + 14.f + d)));
+					nebGlowRgba[idx * 4 + 2] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, eb * scale + d)));
+					nebGlowRgba[idx * 4 + 3] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, nebEmit * 255.f + d)));
+				}
+			}
+
+			// 2) Optical starlight bloom
+			float a = bloomA[idx];
+			if (a > 0.002f) {
+				const float mask = openNebulaMask(xm, ym, avoidBoxes, avoidCount, 1.25f);
+				if (mask > 0.002f) {
+					float invA = 1.f / a;
+					bloomRgba[idx * 4 + 0] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, bloomR[idx] * invA)));
+					bloomRgba[idx * 4 + 1] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, bloomG[idx] * invA)));
+					bloomRgba[idx * 4 + 2] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, bloomB[idx] * invA)));
+					bloomRgba[idx * 4 + 3] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, std::min(1.f, a) * mask * 255.f + d)));
+				}
+			}
+		}
+	}
+
 	cache[slot].vg = vg;
-	cache[slot].imageHandle = handle;
-	return handle;
+	cache[slot].imageHandle = nvgCreateImageRGBA(vg, texW, texH, 0, rgba.data());
+	cache[slot].nebulaGlowHandle = nvgCreateImageRGBA(vg, lowW, lowH, 0, nebGlowRgba.data());
+	cache[slot].starGlowHandle = nvgCreateImageRGBA(vg, texW, texH, 0, glowRgba.data());
+	cache[slot].starBloomHandle = nvgCreateImageRGBA(vg, lowW, lowH, 0, bloomRgba.data());
+	return cache[slot];
 }
 
 } // namespace cosmic
 
 inline void drawCosmicBackdrop(NVGcontext* vg, float w, float h, int slot) {
-	int img = cosmic::getOrCreateTexture(vg, slot);
+	int img = cosmic::getOrCreateTextures(vg, slot).imageHandle;
 	if (img <= 0) {
 		nvgBeginPath(vg);
 		nvgRect(vg, 0.f, 0.f, w, h);
@@ -319,6 +623,43 @@ inline void drawCosmicBackdrop(NVGcontext* vg, float w, float h, int slot) {
 	nvgFill(vg);
 }
 
+inline void drawCosmicStarGlow(NVGcontext* vg, float w, float h, int slot) {
+	const auto& tex = cosmic::getOrCreateTextures(vg, slot);
+	if (tex.starGlowHandle <= 0) {
+		return;
+	}
+	nvgSave(vg);
+	nvgGlobalCompositeOperation(vg, NVG_LIGHTER);
+
+	// 1. Subtle emissive cosmic nebula glow (soft luminous filaments even in dark room mode)
+	if (tex.nebulaGlowHandle > 0) {
+		const float nebGain = std::max(0.35f, std::min(1.f, 0.65f + 0.65f * rack::settings::haloBrightness));
+		NVGpaint pn = nvgImagePattern(vg, 0.f, 0.f, w, h, 0.f, tex.nebulaGlowHandle, nebGain);
+		nvgBeginPath(vg);
+		nvgRect(vg, 0.f, 0.f, w, h);
+		nvgFillPaint(vg, pn);
+		nvgFill(vg);
+	}
+
+	// 2. Wide optical starlight bloom halo (responds to VCV Rack's View -> Light bloom slider!)
+	if (tex.starBloomHandle > 0) {
+		const float bloomGain = std::max(0.25f, std::min(1.f, 0.45f + 1.45f * rack::settings::haloBrightness));
+		NVGpaint pb = nvgImagePattern(vg, 0.f, 0.f, w, h, 0.f, tex.starBloomHandle, bloomGain);
+		nvgBeginPath(vg);
+		nvgRect(vg, 0.f, 0.f, w, h);
+		nvgFillPaint(vg, pb);
+		nvgFill(vg);
+	}
+
+	// 3. Crisp self-illuminating star cores & inner coronas
+	NVGpaint p = nvgImagePattern(vg, 0.f, 0.f, w, h, 0.f, tex.starGlowHandle, 1.f);
+	nvgBeginPath(vg);
+	nvgRect(vg, 0.f, 0.f, w, h);
+	nvgFillPaint(vg, p);
+	nvgFill(vg);
+	nvgRestore(vg);
+}
+
 namespace cosmic {
 
 struct TwinkleStar {
@@ -331,56 +672,12 @@ struct TwinkleStar {
 	uint8_t r, g, b;
 };
 
-struct MmBox {
-	float x0, y0, x1, y1;
-};
-
-inline bool inAnyMmBox(float x, float y, const MmBox* boxes, int count) {
-	for (int i = 0; i < count; i++) {
-		if (x >= boxes[i].x0 && x <= boxes[i].x1 && y >= boxes[i].y0 && y <= boxes[i].y1) {
-			return true;
-		}
-	}
-	return false;
-}
-
 inline const std::vector<TwinkleStar>& getTwinkleStars(int slot) {
-	static std::vector<TwinkleStar> stars[2];
-	slot = (slot == 1) ? 1 : 0;
+	static std::vector<TwinkleStar> stars[3];
+	slot = (slot >= 0 && slot <= 2) ? slot : 0;
 	if (!stars[slot].empty()) {
 		return stars[slot];
 	}
-
-	// Avoid opaque panels, controls, and text labels so every glint sits cleanly in open nebula backdrop
-	static const MmBox autoAvoid[] = {
-		{  3.8f, 10.5f, 169.0f, 94.2f }, // headers, 8-row table, tuning circle
-		{  3.8f, 99.2f,  48.2f, 123.2f }, // In box
-		{ 50.0f, 99.8f, 113.0f, 124.5f }, // Guess / Remap / Chord / Tenney controls & labels
-		{115.2f, 99.2f, 134.8f, 123.2f }, // Out box
-		{ 60.0f,  2.5f, 113.0f,  9.5f }, // Title
-		{  5.0f, 94.0f,  68.0f,  99.2f }, // column labels
-		{137.0f, 107.5f, 167.0f, 115.5f }, // V's World + icon
-		{  0.0f,  0.0f,  13.0f,  13.0f }, // top-left stripes & screw
-		{160.0f,  0.0f, 172.72f,  8.0f }, // top-right screw
-		{  0.0f,121.0f,  12.0f, 128.5f }, // bottom-left screw
-		{160.0f,121.0f, 172.72f,128.5f }  // bottom-right screw
-	};
-	static const MmBox monzoAvoid[] = {
-		{  3.8f, 10.5f, 169.0f, 18.2f }, // headers
-		{  3.8f, 20.8f,  70.8f, 94.2f }, // 8-row table
-		{ 73.2f, 20.8f, 169.0f, 56.5f }, // Wide Spectrum OLED
-		{ 73.5f, 57.0f, 168.5f, 69.0f }, // Link + Lattice dropdown + De-Rough
-		{ 74.5f, 71.0f, 168.0f, 98.5f }, // Pitch / Fine / FM + 4x2 Spectrum knobs & attenuverters
-		{  3.8f, 99.2f, 105.0f, 123.2f }, // 9-jack In box
-		{106.8f, 99.2f, 135.0f, 123.2f }, // Out box
-		{ 60.0f,  2.5f, 113.0f,  9.5f }, // Title
-		{  5.0f, 94.0f,  65.0f,  99.2f }, // column labels
-		{137.0f,107.5f, 167.0f, 115.5f }, // V's World + icon
-		{  0.0f,  0.0f,  13.0f,  13.0f }, // top-left stripes & screw
-		{160.0f,  0.0f, 172.72f,  8.0f }, // top-right screw
-		{  0.0f,121.0f,  12.0f, 128.5f }, // bottom-left screw
-		{160.0f,121.0f, 172.72f,128.5f }  // bottom-right screw
-	};
 
 	static const uint8_t palette[6][3] = {
 		{245, 238, 255}, // crisp starlight white-violet
@@ -391,13 +688,12 @@ inline const std::vector<TwinkleStar>& getTwinkleStars(int slot) {
 		{255, 182, 124}  // warm amber starlight
 	};
 
-	const float wMm = (slot == 0) ? AUTOTUNER_W_MM : MONZO_W_MM;
-	const MmBox* avoid = (slot == 0) ? autoAvoid : monzoAvoid;
-	const int avoidCount = (slot == 0)
-		? static_cast<int>(sizeof(autoAvoid) / sizeof(autoAvoid[0]))
-		: static_cast<int>(sizeof(monzoAvoid) / sizeof(monzoAvoid[0]));
+	const float wMm = (slot == 0) ? AUTOTUNER_W_MM : ((slot == 1) ? MONZO_W_MM : CHORD_W_MM);
+	const MmBox* avoid = nullptr;
+	int avoidCount = 0;
+	getAvoidBoxes(slot, avoid, avoidCount);
 
-	uint32_t rng = (slot == 0) ? 0x71E4A93Du : 0x3B9F2C61u;
+	uint32_t rng = (slot == 0) ? 0x71E4A93Du : ((slot == 1) ? 0x3B9F2C61u : 0xA47E51C3u);
 	const int target = (slot == 0) ? 30 : 26;
 	int tries = 0;
 
@@ -405,7 +701,7 @@ inline const std::vector<TwinkleStar>& getTwinkleStars(int slot) {
 		tries++;
 		float xm = 2.0f + rand01(rng) * (wMm - 4.0f);
 		float ym = 2.0f + rand01(rng) * (PANEL_H_MM - 4.0f);
-		if (inAnyMmBox(xm, ym, avoid, avoidCount)) {
+		if (inAnyMmBox(xm, ym, avoid, avoidCount, 0.8f)) {
 			continue;
 		}
 		bool tooClose = false;
@@ -448,11 +744,13 @@ inline void drawCosmicTwinkles(NVGcontext* vg, float w, float h, int slot) {
 	// Strictly at most one glint per >= 5 seconds (epoch = 7.5 s, jitter <= 1.2 s -> min gap 6.3 s).
 	// Offset slot 1 by half an epoch so Autotuner & Monzo VCO never flash in lockstep.
 	const double epochLen = 7.5;
-	const double shifted = rack::system::getTime() + (slot == 1 ? 3.75 : 0.0);
+	const double slotOffset = (slot == 1) ? 2.5 : ((slot == 2) ? 5.0 : 0.0);
+	const double shifted = rack::system::getTime() + slotOffset;
 	const int64_t epoch = static_cast<int64_t>(std::floor(shifted / epochLen));
 	const double epochT = shifted - static_cast<double>(epoch) * epochLen;
 
-	uint32_t hVal = static_cast<uint32_t>(epoch * 2654435761LL) ^ (slot == 1 ? 0x9E3779B9u : 0x517CC1B7u);
+	const uint32_t slotSalt = (slot == 1) ? 0x9E3779B9u : ((slot == 2) ? 0xC2B2AE35u : 0x517CC1B7u);
+	uint32_t hVal = static_cast<uint32_t>(epoch * 2654435761LL) ^ slotSalt;
 	cosmic::xorshift32(hVal);
 	// ~25% of epochs stay completely calm for organic, unhurried spacing
 	if ((hVal & 3u) == 0u) {
@@ -477,12 +775,28 @@ inline void drawCosmicTwinkles(NVGcontext* vg, float w, float h, int slot) {
 	const float cx = st.xFrac * w;
 	const float cy = st.yFrac * h;
 	const float rad = mm2px(st.sizeMm);
+	const float bloomGain = std::max(0.35f, std::min(1.f, 0.45f + 1.45f * rack::settings::haloBrightness));
 
-	// 1. Soft pinpoint radial halo
-	const float haloR = rad * (1.25f + 0.55f * intensity);
+	nvgSave(vg);
+	nvgGlobalCompositeOperation(vg, NVG_LIGHTER);
+
+	// 1. Wide optical outer bloom halo
+	const float outerR = rad * (3.2f + 1.4f * intensity);
+	NVGpaint outerHalo = nvgRadialGradient(
+		vg, cx, cy, 0.f, outerR,
+		nvgRGBA(st.r, st.g, st.b, static_cast<unsigned char>(115.f * intensity * bloomGain)),
+		nvgRGBA(st.r, st.g, st.b, 0)
+	);
+	nvgBeginPath(vg);
+	nvgCircle(vg, cx, cy, outerR);
+	nvgFillPaint(vg, outerHalo);
+	nvgFill(vg);
+
+	// 2. Inner pinpoint radial halo
+	const float haloR = rad * (1.35f + 0.55f * intensity);
 	NVGpaint halo = nvgRadialGradient(
 		vg, cx, cy, 0.f, haloR,
-		nvgRGBA(st.r, st.g, st.b, static_cast<unsigned char>(105.f * intensity)),
+		nvgRGBA(st.r, st.g, st.b, static_cast<unsigned char>(145.f * intensity)),
 		nvgRGBA(st.r, st.g, st.b, 0)
 	);
 	nvgBeginPath(vg);
@@ -490,8 +804,8 @@ inline void drawCosmicTwinkles(NVGcontext* vg, float w, float h, int slot) {
 	nvgFillPaint(vg, halo);
 	nvgFill(vg);
 
-	// 2. Delicate 4-point celestial sparkle cross
-	const float arm = rad * (0.75f + 0.55f * intensity);
+	// 3. Delicate 4-point celestial sparkle cross
+	const float arm = rad * (0.85f + 0.65f * intensity);
 	const float diag = arm * 0.38f;
 	nvgBeginPath(vg);
 	nvgMoveTo(vg, cx - arm, cy);
@@ -502,16 +816,17 @@ inline void drawCosmicTwinkles(NVGcontext* vg, float w, float h, int slot) {
 	nvgLineTo(vg, cx + diag, cy + diag);
 	nvgMoveTo(vg, cx - diag, cy + diag);
 	nvgLineTo(vg, cx + diag, cy - diag);
-	nvgStrokeColor(vg, nvgRGBA(st.r, st.g, st.b, static_cast<unsigned char>(175.f * intensity)));
+	nvgStrokeColor(vg, nvgRGBA(st.r, st.g, st.b, static_cast<unsigned char>(195.f * intensity)));
 	nvgStrokeWidth(vg, 0.65f);
 	nvgStroke(vg);
 
-	// 3. Crisp tiny starlight core
-	const float coreR = mm2px(0.16f + 0.08f * intensity);
+	// 4. Crisp tiny starlight core
+	const float coreR = mm2px(0.18f + 0.09f * intensity);
 	nvgBeginPath(vg);
 	nvgCircle(vg, cx, cy, coreR);
-	nvgFillColor(vg, nvgRGBA(255, 250, 255, static_cast<unsigned char>(235.f * intensity)));
+	nvgFillColor(vg, nvgRGBA(255, 250, 255, static_cast<unsigned char>(245.f * intensity)));
 	nvgFill(vg);
+	nvgRestore(vg);
 }
 
 enum PanelTheme {
@@ -595,6 +910,7 @@ struct VsPanel : SvgPanel {
 
 	void drawLayer(const DrawArgs& args, int layer) override {
 		if (layer == 1 && resolveModuleDark(mModule)) {
+			drawCosmicStarGlow(args.vg, box.size.x, box.size.y, mCosmicSlot);
 			drawCosmicTwinkles(args.vg, box.size.x, box.size.y, mCosmicSlot);
 		}
 		SvgPanel::drawLayer(args, layer);

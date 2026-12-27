@@ -159,9 +159,15 @@ struct XLimitMonzoVCO : Module {
 	dsp::ClockDivider mParamDivider;
 	dsp::ClockDivider mRoughDivider;
 
+	// Expander V/Oct source when linked to X-Limit Chord Scales:
+	// 0 = Auto (Monzo on left = Melody, Monzo on right = Chord), 1 = Chord / Primary, 2 = Melody
+	std::atomic<int> mExpanderSource{0};
+
 	// Cache for rebuild detection
 	bool mInit = false;
 	bool mLastLinked = false;
+	uint8_t mLastExpanderSourceType = 0;
+	bool mLastExpanderUseMelody = false;
 	int mLastLatticeMode = -1;
 	uint64_t mLastExpanderVer = 0;
 	std::array<int, NUM_GENS> mLastH{};
@@ -179,6 +185,8 @@ struct XLimitMonzoVCO : Module {
 	std::array<float, MAX_PARTIALS> mUiAmps{};
 	int mUiNumPartials = 16;
 	bool mUiLinked = false;
+	uint8_t mUiLinkSourceType = 0;
+	bool mUiExpanderUseMelody = false;
 	int mUiTenneyMetric = 0;
 	int mUiLatticeMode = LATTICE_OVERTONE;
 	std::array<int, NUM_GENS> mUiDispH{{ 2, 3, 5, 7, 11, 13, 17, 19 }};
@@ -262,19 +270,52 @@ struct XLimitMonzoVCO : Module {
 		mRoughDivider.setDivision(ROUGH_CHECK_DIV);
 	}
 
-	const AutotunerExpanderMessage* findAdjacentAutotuner() {
+	json_t* dataToJson() override {
+		json_t* rootJ = json_object();
+		json_object_set_new(rootJ, "expanderSource", json_integer(mExpanderSource.load(std::memory_order_relaxed)));
+		return rootJ;
+	}
+
+	void dataFromJson(json_t* rootJ) override {
+		if (!rootJ) return;
+		json_t* srcJ = json_object_get(rootJ, "expanderSource");
+		if (srcJ) {
+			mExpanderSource.store(clamp(static_cast<int>(json_integer_value(srcJ)), 0, 2), std::memory_order_relaxed);
+		}
+	}
+
+	const AutotunerExpanderMessage* findAdjacentAutotuner(bool* outFromLeft = nullptr) {
 		if (params[LINK_PARAM].getValue() < 0.5f) {
 			return nullptr;
 		}
-		if (leftExpander.module && leftExpander.module->model == modelXLimitJIAutotuner && leftExpander.module->rightExpander.consumerMessage) {
+		auto isSupported = [](Module* m) -> bool {
+			return m && (m->model == modelXLimitJIAutotuner || m->model == modelXLimitChordScales);
+		};
+		if (isSupported(leftExpander.module) && leftExpander.module->rightExpander.consumerMessage) {
 			auto* msg = static_cast<const AutotunerExpanderMessage*>(leftExpander.module->rightExpander.consumerMessage);
-			if (msg->valid) return msg;
+			if (msg->valid) {
+				if (outFromLeft) *outFromLeft = true; // Monzo VCO sits to the RIGHT of source module
+				return msg;
+			}
 		}
-		if (rightExpander.module && rightExpander.module->model == modelXLimitJIAutotuner && rightExpander.module->leftExpander.consumerMessage) {
+		if (isSupported(rightExpander.module) && rightExpander.module->leftExpander.consumerMessage) {
 			auto* msg = static_cast<const AutotunerExpanderMessage*>(rightExpander.module->leftExpander.consumerMessage);
-			if (msg->valid) return msg;
+			if (msg->valid) {
+				if (outFromLeft) *outFromLeft = false; // Monzo VCO sits to the LEFT of source module
+				return msg;
+			}
 		}
 		return nullptr;
+	}
+
+	bool resolveUseExpanderMelody(const AutotunerExpanderMessage* msg, bool fromLeft) const {
+		if (!msg || !msg->hasMelody) {
+			return false;
+		}
+		const int mode = mExpanderSource.load(std::memory_order_relaxed);
+		if (mode == 2) return true;            // Force Melody
+		if (mode == 1) return false;           // Force Chord
+		return !fromLeft;                      // Auto: Monzo on LEFT (!fromLeft) = Melody, Monzo on RIGHT (fromLeft) = Chord
 	}
 
 	static float primeTenneyHeight(int num, int den, int tenneyMetric) {
@@ -712,15 +753,17 @@ struct XLimitMonzoVCO : Module {
 	}
 
 	void updateSpectrumIfNeeded() {
-		const AutotunerExpanderMessage* expMsg = findAdjacentAutotuner();
+		bool expFromLeft = true;
+		const AutotunerExpanderMessage* expMsg = findAdjacentAutotuner(&expFromLeft);
 		const bool linked = (expMsg != nullptr);
 		lights[LINK_LIGHT].setBrightness(linked ? 1.f : 0.f);
 
 		const bool deRoughOn = resolveDeRoughOn();
 		lights[DEROUGH_LIGHT].setBrightness(deRoughOn ? 1.f : 0.f);
+		const bool useExpMelody = resolveUseExpanderMelody(expMsg, expFromLeft);
 		if (linked) {
-			mExpanderGateConnected = expMsg->gateConnected;
-			mExpanderActiveMask = expMsg->activeMask;
+			mExpanderGateConnected = useExpMelody ? expMsg->melodyGateConnected : expMsg->gateConnected;
+			mExpanderActiveMask = useExpMelody ? expMsg->melodyActiveMask : expMsg->activeMask;
 		}
 		else {
 			mExpanderGateConnected = false;
@@ -758,6 +801,8 @@ struct XLimitMonzoVCO : Module {
 		}
 
 		const uint64_t expVer = linked ? expMsg->scaleVersion : 0;
+		const uint8_t expSrcType = linked ? expMsg->sourceType : 0;
+		const bool linkHeaderChanged = (expSrcType != mLastExpanderSourceType) || (useExpMelody != mLastExpanderUseMelody);
 		const bool latticeChanged = !mInit || (linked != mLastLinked)
 			|| (latticeMode != mLastLatticeMode)
 			|| (linked && expVer != mLastExpanderVer)
@@ -769,7 +814,7 @@ struct XLimitMonzoVCO : Module {
 			|| (std::fabs(tilt - mLastTilt) > 1e-3f)
 			|| (std::fabs(tenneyBias - mLastTenneyBias) > 1e-3f);
 
-		if (!ampsChanged)
+		if (!ampsChanged && !linkHeaderChanged)
 			return;
 
 		std::array<int, NUM_GENS> dispH = curH;
@@ -828,8 +873,10 @@ struct XLimitMonzoVCO : Module {
 			mUiRatios = mActiveRatios;
 			mUiAmps = mActiveAmps;
 			mUiNumPartials = mNumPartials;
+			mUiLinked = linked;
+			mUiLinkSourceType = expSrcType;
+			mUiExpanderUseMelody = useExpMelody;
 			if (latticeChanged) {
-				mUiLinked = linked;
 				mUiTenneyMetric = activeMetric;
 				mUiLatticeMode = latticeMode;
 				mUiDispH = dispH;
@@ -842,6 +889,8 @@ struct XLimitMonzoVCO : Module {
 
 		mInit = true;
 		mLastLinked = linked;
+		mLastExpanderSourceType = expSrcType;
+		mLastExpanderUseMelody = useExpMelody;
 		mLastLatticeMode = latticeMode;
 		mLastExpanderVer = expVer;
 		mLastH = curH;
@@ -859,10 +908,12 @@ struct XLimitMonzoVCO : Module {
 			updateSpectrumIfNeeded();
 		}
 
-		const AutotunerExpanderMessage* liveExp = findAdjacentAutotuner();
+		bool liveFromLeft = true;
+		const AutotunerExpanderMessage* liveExp = findAdjacentAutotuner(&liveFromLeft);
 		const bool useExpVoct = (!inputs[VOCT_INPUT].isConnected() && liveExp != nullptr);
+		const bool useExpMel = useExpVoct && resolveUseExpanderMelody(liveExp, liveFromLeft);
 		const int channels = useExpVoct
-			? clamp(liveExp->voutChannels, 1, PORT_MAX_CHANNELS)
+			? clamp(useExpMel ? liveExp->melodyChannels : liveExp->voutChannels, 1, PORT_MAX_CHANNELS)
 			: std::max(1, inputs[VOCT_INPUT].getChannels());
 		outputs[POLY_OUTPUT].setChannels(channels);
 
@@ -926,7 +977,9 @@ struct XLimitMonzoVCO : Module {
 		std::array<float, PORT_MAX_CHANNELS> chVolts{};
 		std::array<bool, PORT_MAX_CHANNELS> chPitchChanged{};
 		for (int c = 0; c < channels; c++) {
-			const float v = useExpVoct ? liveExp->vout[c] : inputs[VOCT_INPUT].getPolyVoltage(c);
+			const float v = useExpVoct
+				? (useExpMel ? liveExp->melodyVout[c] : liveExp->vout[c])
+				: inputs[VOCT_INPUT].getPolyVoltage(c);
 			chVolts[c] = v;
 			const float pitchSum = clamp(v + pitchOct, -6.f, 7.f);
 			if (pitchSum != mCachedPitchSum[c]) {
@@ -1138,6 +1191,8 @@ struct MonzoOledBezel : Widget {
 struct MonzoOledContent : Widget {
 	bool mIsDark = true;
 	bool mLinked = false;
+	uint8_t mLinkSourceType = 0;
+	bool mExpanderUseMelody = false;
 	int mNumPartials = 16;
 	int mTenneyMetric = 0;
 	int mLatticeMode = XLimitMonzoVCO::LATTICE_OVERTONE;
@@ -1251,7 +1306,16 @@ struct MonzoOledContent : Widget {
 
 			nvgFillColor(args.vg, mLinked ? linkCol : hudCol);
 			nvgTextAlign(args.vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
-			nvgText(args.vg, plotX, mm2px(1.5f), mLinked ? "LINKED TO AUTOTUNER" : "STANDALONE", nullptr);
+			const char* linkTxt = "STANDALONE";
+			if (mLinked) {
+				if (mLinkSourceType == 1) {
+					linkTxt = mExpanderUseMelody ? "LINKED: CHORD SCALES (MELODY)" : "LINKED: CHORD SCALES (CHORD)";
+				}
+				else {
+					linkTxt = "LINKED TO AUTOTUNER";
+				}
+			}
+			nvgText(args.vg, plotX, mm2px(1.5f), linkTxt, nullptr);
 
 			nvgFillColor(args.vg, hudCol);
 			nvgTextAlign(args.vg, NVG_ALIGN_RIGHT | NVG_ALIGN_TOP);
@@ -1380,6 +1444,8 @@ struct MonzoOledDisplay : Widget {
 				mContent->mAmps = mModule->mUiAmps;
 				mContent->mNumPartials = mModule->mUiNumPartials;
 				mContent->mLinked = mModule->mUiLinked;
+				mContent->mLinkSourceType = mModule->mUiLinkSourceType;
+				mContent->mExpanderUseMelody = mModule->mUiExpanderUseMelody;
 				mContent->mTenneyMetric = mModule->mUiTenneyMetric;
 				mContent->mLatticeMode = mModule->mUiLatticeMode;
 				const int eqPrime = ignoredPrimeForTenneyMetric(mContent->mTenneyMetric);
@@ -1639,6 +1705,23 @@ struct XLimitMonzoVCOWidget : ModuleWidget {
 			return;
 
 		menu->addChild(new MenuSeparator);
+		static const char* srcLabels[3] = {
+			"Auto (Left=Melody, Right=Chord)",
+			"Chord / Primary",
+			"Melody (from Chord Scales)"
+		};
+		int curSrc = module->mExpanderSource.load(std::memory_order_relaxed);
+		menu->addChild(createSubmenuItem("Expander V/Oct source", srcLabels[clamp(curSrc, 0, 2)],
+			[=](Menu* subMenu) {
+				int cur = module->mExpanderSource.load(std::memory_order_relaxed);
+				for (int i = 0; i < 3; i++) {
+					subMenu->addChild(createCheckMenuItem(srcLabels[i], "",
+						[=]() { return cur == i; },
+						[=]() { module->mExpanderSource.store(i, std::memory_order_relaxed); }
+					));
+				}
+			}
+		));
 		vsworld::appendGlobalPanelThemeMenu(menu);
 	}
 };

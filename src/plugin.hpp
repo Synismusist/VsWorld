@@ -16,5 +16,6 @@ void saveGlobalSettings();
 // Declare each Model, defined in each module source file
 extern Model* modelXLimitJIAutotuner;
 extern Model* modelXLimitMonzoVCO;
+extern Model* modelXLimitChordScales;
 extern Model* modelXLimitJIAutotunerLegacy;
 extern Model* modelXLimitJIVCO;

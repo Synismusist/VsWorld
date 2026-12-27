@@ -26,11 +26,21 @@
     {
       "slug": "XLimitMonzoVCO",
       "name": "X-Limit Monzo VCO",
-      "description": "Monzo-lattice timbre VCO with automatic Autotuner expander link",
+      "description": "Monzo-lattice timbre VCO with automatic Autotuner / Chord Scales expander link",
       "tags": [
         "Polyphonic",
         "Oscillator",
         "Expander"
+      ]
+    },
+    {
+      "slug": "XLimitChordScales",
+      "name": "X-Limit Chord Scales",
+      "description": "Tenney harmonic-distance chord-scale progression graph & microtonal quantizer",
+      "tags": [
+        "Polyphonic",
+        "Quantizer",
+        "Sequencer"
       ]
     },
     {

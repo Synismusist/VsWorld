@@ -9,6 +9,7 @@ static constexpr int EXPANDER_NUM_GENERATORS = 8;
 
 struct AutotunerExpanderMessage {
 	bool valid = false;
+	uint8_t sourceType = 0; // 0 = X-Limit JI Autotuner, 1 = X-Limit Chord Scales
 	uint64_t scaleVersion = 0;
 	int tenneyMetric = 0;
 	float rootVoltage = 0.f;
@@ -16,6 +17,11 @@ struct AutotunerExpanderMessage {
 	uint16_t activeMask = 0xFFFFu;
 	int voutChannels = 1;
 	std::array<float, 16> vout{};
+	bool hasMelody = false;
+	int melodyChannels = 1;
+	std::array<float, 16> melodyVout{};
+	bool melodyGateConnected = false;
+	uint16_t melodyActiveMask = 0xFFFFu;
 	std::array<int, EXPANDER_NUM_GENERATORS> h{{ 2, 3, 5, 7, 11, 13, 17, 19 }};
 	std::array<int, EXPANDER_NUM_GENERATORS> s{{ 1, 1, 1, 1, 1, 1, 1, 1 }};
 	std::array<int, EXPANDER_NUM_GENERATORS> lb{{ 0, 0, 0, 0, 0, 0, 0, 0 }};

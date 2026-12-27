@@ -2123,6 +2123,7 @@ struct AutotunerPanel : SvgPanel {
 
 	void drawLayer(const DrawArgs& args, int layer) override {
 		if (layer == 1 && XLimitJIAutotuner::resolveDarkTheme(mModule)) {
+			vsworld::drawCosmicStarGlow(args.vg, box.size.x, box.size.y, 0);
 			vsworld::drawCosmicTwinkles(args.vg, box.size.x, box.size.y, 0);
 		}
 		SvgPanel::drawLayer(args, layer);
@@ -2219,8 +2220,8 @@ struct RowReadoutsText : Widget {
 	bool mHasModule = false;
 	std::array<int, XLimitJIAutotuner::NUM_GENERATORS> mH{{ 2, 3, 5, 7, 11, 13, 17, 19 }};
 	std::array<int, XLimitJIAutotuner::NUM_GENERATORS> mS{{ 1, 1, 1, 1, 1, 1, 1, 1 }};
-	std::array<int, XLimitJIAutotuner::NUM_GENERATORS> mLB{{ 0, 0, 0, 0, 0, 0, 0, 0 }};
-	std::array<int, XLimitJIAutotuner::NUM_GENERATORS> mUB{{ 0, 0, 0, 0, 0, 0, 0, 0 }};
+	std::array<int, XLimitJIAutotuner::NUM_GENERATORS> mLB{{ -6, -2, -1, 0, 0, 0, 0, 0 }};
+	std::array<int, XLimitJIAutotuner::NUM_GENERATORS> mUB{{  6,  2,  1, 0, 0, 0, 0, 0 }};
 
 	void draw(const DrawArgs& args) override {
 		std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
@@ -2643,6 +2644,68 @@ struct TenneyMetricDropdown : ParamWidget {
 };
 
 
+struct OledCircleToggleButton : ParamWidget {
+	float radiusMm = 2.15f;
+
+	void configure(float rMm) {
+		radiusMm = rMm;
+		const float d = mm2px((rMm + 0.8f) * 2.f);
+		box.size = Vec(d, d);
+	}
+
+	void draw(const DrawArgs& args) override {
+		const bool isDark = vsworld::resolveDark(getGlobalPanelTheme());
+		const float cx = box.size.x * 0.5f;
+		const float cy = box.size.y * 0.5f;
+		const float r = mm2px(radiusMm);
+
+		nvgBeginPath(args.vg);
+		nvgCircle(args.vg, cx, cy, r);
+		nvgFillColor(args.vg, isDark ? nvgRGBA(22, 8, 38, 232) : nvgRGBA(18, 24, 38, 232));
+		nvgFill(args.vg);
+
+		nvgStrokeColor(args.vg, isDark ? nvgRGBA(190, 125, 255, 175) : nvgRGBA(150, 200, 250, 175));
+		nvgStrokeWidth(args.vg, 0.9f);
+		nvgStroke(args.vg);
+	}
+
+	void drawLayer(const DrawArgs& args, int layer) override {
+		if (layer == 1) {
+			engine::ParamQuantity* pq = getParamQuantity();
+			const bool active = pq ? (pq->getValue() >= 0.5f) : false;
+			const float cx = box.size.x * 0.5f;
+			const float cy = box.size.y * 0.5f;
+			const float dotR = mm2px(radiusMm * 0.41f);
+			const NVGcolor coreCol = active ? nvgRGBA(255, 205, 95, 248) : nvgRGBA(135, 255, 205, 248);
+			const NVGcolor haloCol = active ? nvgRGBA(255, 195, 70, 72) : nvgRGBA(110, 245, 190, 68);
+
+			nvgBeginPath(args.vg);
+			nvgCircle(args.vg, cx, cy, dotR * 1.95f);
+			nvgFillColor(args.vg, haloCol);
+			nvgFill(args.vg);
+
+			nvgBeginPath(args.vg);
+			nvgCircle(args.vg, cx, cy, dotR);
+			nvgFillColor(args.vg, coreCol);
+			nvgFill(args.vg);
+		}
+		ParamWidget::drawLayer(args, layer);
+	}
+
+	void onButton(const ButtonEvent& e) override {
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && (e.mods & RACK_MOD_MASK) == 0) {
+			engine::ParamQuantity* pq = getParamQuantity();
+			if (pq) {
+				pq->setValue(pq->getValue() >= 0.5f ? 0.f : 1.f);
+			}
+			e.consume(this);
+			return;
+		}
+		ParamWidget::onButton(e);
+	}
+};
+
+
 struct XLimitJIAutotunerWidget : ModuleWidget {
 	XLimitJIAutotunerWidget(XLimitJIAutotuner* module) {
 		setModule(module);
@@ -2696,8 +2759,15 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		addParam(createParamCentered<ChordModeDropdown>(mm2px(Vec(86.2f + 26.0f * 0.5f, 104.5f)), module, XLimitJIAutotuner::EUCLID_PARAM));
 		addParam(createParamCentered<TenneyMetricDropdown>(mm2px(Vec(86.2f + 26.0f * 0.5f, 117.2f)), module, XLimitJIAutotuner::TENNEY_METRIC_PARAM));
 
-		addParam(createLightParamCentered<VCVLightLatch<SmallSimpleLight<WhiteLight>>>(mm2px(Vec(163.8f, 25.9f)), module, XLimitJIAutotuner::SPACE_PARAM, XLimitJIAutotuner::SPACE_LIGHT));
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(132.2f, 57.5f)), module, XLimitJIAutotuner::IMAGE_PARAM, XLimitJIAutotuner::IMAGE_LIGHT));
+		auto* spaceBtn = createParamCentered<OledCircleToggleButton>(mm2px(Vec(163.8f, 25.9f)), module, XLimitJIAutotuner::SPACE_PARAM);
+		spaceBtn->configure(2.15f);
+		spaceBtn->box.pos = mm2px(Vec(163.8f, 25.9f)).minus(spaceBtn->box.size.div(2));
+		addParam(spaceBtn);
+
+		auto* imageBtn = createParamCentered<OledCircleToggleButton>(mm2px(Vec(132.2f, 57.5f)), module, XLimitJIAutotuner::IMAGE_PARAM);
+		imageBtn->configure(2.90f);
+		imageBtn->box.pos = mm2px(Vec(132.2f, 57.5f)).minus(imageBtn->box.size.div(2));
+		addParam(imageBtn);
 	}
 
 	void appendContextMenu(Menu* menu) override {
