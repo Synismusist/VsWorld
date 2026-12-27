@@ -213,7 +213,7 @@ struct XLimitJIAutotuner : Module {
 	dsp::ClockDivider mParamDivider;
 
 	ProcessMode mActiveMode = MODE_GUESS;
-	ChordMode mChordMode = CHORD_FREE;
+	ChordMode mChordMode = CHORD_WITH_ROOT;
 	double mGuessBoundsOct = 50.0 / 1200.0;
 	double mRemapKeysPerOct = 12.0;
 
@@ -246,6 +246,13 @@ struct XLimitJIAutotuner : Module {
 		static constexpr float defaultHarmonics[NUM_GENERATORS] = {
 			2.f, 3.f, 5.f, 7.f, 11.f, 13.f, 17.f, 19.f
 		};
+		// Default to 5-Limit Chromatic: 2/1 (-30..30), 3/1 (-2..3), 5/1 (-1..1) -> 18 pure 5-limit pitch classes
+		static constexpr float defaultLb[NUM_GENERATORS] = {
+			-30.f, -2.f, -1.f, 0.f, 0.f, 0.f, 0.f, 0.f
+		};
+		static constexpr float defaultUb[NUM_GENERATORS] = {
+			30.f, 3.f, 1.f, 0.f, 0.f, 0.f, 0.f, 0.f
+		};
 
 		for (int i = 0; i < NUM_GENERATORS; i++) {
 			configParam(H0_PARAM + i, 1.f, 1024.f, defaultHarmonics[i], "Harmonic");
@@ -254,10 +261,10 @@ struct XLimitJIAutotuner : Module {
 			configParam(S0_PARAM + i, 1.f, 1024.f, 1.f, "Subharmonic");
 			paramQuantities[S0_PARAM + i]->snapEnabled = true;
 
-			configParam(LB0_PARAM + i, -30.f, 30.f, 0.f, "Lower Bound");
+			configParam(LB0_PARAM + i, -30.f, 30.f, defaultLb[i], "Lower Bound");
 			paramQuantities[LB0_PARAM + i]->snapEnabled = true;
 
-			configParam(UB0_PARAM + i, -30.f, 30.f, 0.f, "Upper Bound");
+			configParam(UB0_PARAM + i, -30.f, 30.f, defaultUb[i], "Upper Bound");
 			paramQuantities[UB0_PARAM + i]->snapEnabled = true;
 
 			configLight(BOUNDS0_LIGHT + i, "Bounds invalid");
@@ -271,7 +278,7 @@ struct XLimitJIAutotuner : Module {
 		configSwitch(GUESS_PARAM, 0.f, 1.f, 1.f, "Guess correct pitch by choosing monzo with smallest tenney harmonic distance to root", {"No", "Yes"});
 		configParam(GUESSBOUND_PARAM, 1.f, 150.f, 50.f, "Pitch bounds for guessing in +-cents");
 		paramQuantities[GUESSBOUND_PARAM]->snapEnabled = true;
-		configSwitch(EUCLID_PARAM, 0.f, 2.f, 2.f, "Chord harmony (minimize pairwise Tenney distance)", {"Off (Root only)", "Chord + Root", "Chord Free (No Root)"});
+		configSwitch(EUCLID_PARAM, 0.f, 2.f, 1.f, "Chord harmony (minimize pairwise Tenney distance)", {"Off (Root only)", "Chord + Root", "Chord Free (No Root)"});
 
 		configSwitch(SPACE_PARAM, 0.f, 1.f, 0.f, "Tuning steps", {"Pitch space", "Frequency space"});
 		configSwitch(IMAGE_PARAM, 0.f, 1.f, 0.f, "Tuning circle", {"Circle (1 Octave)", "Spiral (3 Octaves)"});
@@ -1601,20 +1608,23 @@ struct TuningCircleBg : Widget {
 
 	std::vector<float> mAngles{
 		0.f,
-		64.f / 45.f,
+		135.f / 128.f,
 		16.f / 15.f,
-		8.f / 5.f,
-		6.f / 5.f,
-		9.f / 5.f,
-		16.f / 9.f,
-		4.f / 3.f,
-		3.f / 2.f,
-		9.f / 8.f,
 		10.f / 9.f,
-		5.f / 3.f,
+		9.f / 8.f,
+		6.f / 5.f,
 		5.f / 4.f,
-		15.f / 8.f,
-		45.f / 32.f
+		4.f / 3.f,
+		27.f / 20.f,
+		45.f / 32.f,
+		64.f / 45.f,
+		3.f / 2.f,
+		8.f / 5.f,
+		5.f / 3.f,
+		27.f / 16.f,
+		16.f / 9.f,
+		9.f / 5.f,
+		15.f / 8.f
 	};
 	std::vector<float> mAnglesSpiral;
 
@@ -2220,8 +2230,8 @@ struct RowReadoutsText : Widget {
 	bool mHasModule = false;
 	std::array<int, XLimitJIAutotuner::NUM_GENERATORS> mH{{ 2, 3, 5, 7, 11, 13, 17, 19 }};
 	std::array<int, XLimitJIAutotuner::NUM_GENERATORS> mS{{ 1, 1, 1, 1, 1, 1, 1, 1 }};
-	std::array<int, XLimitJIAutotuner::NUM_GENERATORS> mLB{{ -6, -2, -1, 0, 0, 0, 0, 0 }};
-	std::array<int, XLimitJIAutotuner::NUM_GENERATORS> mUB{{  6,  2,  1, 0, 0, 0, 0, 0 }};
+	std::array<int, XLimitJIAutotuner::NUM_GENERATORS> mLB{{ -30, -2, -1, 0, 0, 0, 0, 0 }};
+	std::array<int, XLimitJIAutotuner::NUM_GENERATORS> mUB{{  30,  3,  1, 0, 0, 0, 0, 0 }};
 
 	void draw(const DrawArgs& args) override {
 		std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
@@ -2467,7 +2477,7 @@ struct ChordModeDropdown : ParamWidget {
 				auto* mod = static_cast<XLimitJIAutotuner*>(module);
 				bool isDark = XLimitJIAutotuner::resolveDarkTheme(mod);
 				bool guessOn = mod ? (mod->params[XLimitJIAutotuner::GUESS_PARAM].getValue() == 1.f) : true;
-				int val = 2;
+				int val = 1;
 				if (mod) {
 					val = clamp(static_cast<int>(std::round(mod->params[XLimitJIAutotuner::EUCLID_PARAM].getValue())), 0, 2);
 				}
@@ -2518,8 +2528,8 @@ struct ChordModeDropdown : ParamWidget {
 				menu->addChild(createMenuLabel("Chord harmony"));
 				static const char* labels[3] = {
 					"Root only",
-					"Chord + Root",
-					"Chord Free (No Root, default)"
+					"Chord + Root (default)",
+					"Chord Free (No Root)"
 				};
 				int cur = clamp(static_cast<int>(std::round(pq->getValue())), 0, 2);
 				for (int i = 0; i < 3; i++) {

@@ -48,8 +48,8 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
 - **Guess**: Searches within the configured `±cents` window (`1..150 cents`, shown in the inline OLED) around each input pitch and picks the monzo with the smallest **Tenney harmonic distance** to the root.
   - **Chord Harmony Dropdown** *(inline OLED dropdown on the Guess row)*:
     - **Root only (`ROOT ONLY`)**: Standard single-voice Guess relative to `Root`.
-    - **Chord + Root (`CHORD + ROOT`)**: Jointly optimizes all active polyphonic voices **plus the root** to minimize total pairwise Tenney harmonic distance (e.g., retuning `9/8` to `10/9` in a D-minor chord over C to eliminate the `40/27` wolf fifth).
-    - **Chord Free (`CHORD FREE`, default)**: Optimizes pairwise Tenney distance **purely between the played voices** without pulling toward the root (with closest-pitch tie-breaking) — ideal for free modulations into distant keys.
+    - **Chord + Root (`CHORD + ROOT`, default)**: Jointly optimizes all active polyphonic voices **plus the root** to minimize total pairwise Tenney harmonic distance (e.g., retuning `9/8` to `10/9` in a D-minor chord over C to eliminate the `40/27` wolf fifth).
+    - **Chord Free (`CHORD FREE`)**: Optimizes pairwise Tenney distance **purely between the played voices** without pulling toward the root (with closest-pitch tie-breaking) — ideal for free modulations into distant keys.
   - **Tenney Metric Dropdown** *(inline OLED dropdown directly below Chord Harmony)*:
     - **Octave 2:1 (`OCTAVE 2:1`, default)**: Octave-equivalent ($\sum_{p \neq 2} |e_p|\log_2 p$) — ignores prime `2` so chords produce the exact same ratios in every octave.
     - **Tritave 3:1 (`TRITAVE 3:1`)**: Tritave-equivalent ($\sum_{p \neq 3} |e_p|\log_2 p$) — ignores prime `3` for Bohlen-Pierce and other tritave-repeating non-octave scales.
