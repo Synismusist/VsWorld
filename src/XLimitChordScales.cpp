@@ -546,9 +546,11 @@ struct ChordGraphContent : Widget {
 		std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
 
 		const int L = std::max(1, std::min(mSolved.length, CS_MAX_STEPS));
-		const float padX = mm2px(3.6f);
-		const float topY = mm2px(9.2f);
-		const float botY = h - mm2px(8.0f);
+		const bool showLoop = mSolved.loopMode && (L >= 2);
+		const float padX = mm2px(showLoop ? 5.2f : 3.6f);
+		const float topY = mm2px(9.0f);
+		const float hudLineY = h - mm2px(7.0f);
+		const float botY = showLoop ? (h - mm2px(12.0f)) : (h - mm2px(8.0f));
 		const float plotW = w - 2.f * padX;
 		const float plotH = botY - topY;
 		const float colW = plotW / static_cast<float>(L);
@@ -674,6 +676,93 @@ struct ChordGraphContent : Widget {
 			}
 		}
 
+		// 2b. Circular Loop Wrap-Around Edge (Last Step -> Step 1) with glowing Δ badge & return chevron!
+		if (showLoop) {
+			const Vec lastPt = nodePos[L - 1][winVisIdx[L - 1]];
+			const Vec firstPt = nodePos[0][winVisIdx[0]];
+			const float xEnd = lastPt.x + halfAnchor;
+			const float yEnd = lastPt.y;
+			const float xStart = firstPt.x - halfAnchor;
+			const float yStart = firstPt.y;
+
+			const float rightRailX = w - mm2px(2.4f);
+			const float leftRailX = mm2px(2.4f);
+			const float loopY = (botY + hudLineY) * 0.5f + mm2px(0.2f);
+			const float rCorner = mm2px(2.0f);
+
+			const int wrapChg = mSolved.steps[0].changedFromPrev;
+			const NVGcolor wrapCol = (wrapChg == 0)
+				? nvgRGBA(105, 250, 185, 228)
+				: (wrapChg == 1 ? nvgRGBA(255, 198, 72, 232) : nvgRGBA(255, 105, 168, 232));
+
+			auto traceWrapPath = [&]() {
+				nvgBeginPath(args.vg);
+				nvgMoveTo(args.vg, xEnd, yEnd);
+				nvgArcTo(args.vg, rightRailX, yEnd, rightRailX, loopY, rCorner);
+				nvgArcTo(args.vg, rightRailX, loopY, leftRailX, loopY, rCorner);
+				nvgArcTo(args.vg, leftRailX, loopY, leftRailX, yStart, rCorner);
+				nvgArcTo(args.vg, leftRailX, yStart, xStart, yStart, rCorner);
+				nvgLineTo(args.vg, xStart - mm2px(0.6f), yStart);
+			};
+
+			// Soft outer bloom + crisp luminous return path
+			traceWrapPath();
+			nvgStrokeColor(args.vg, nvgRGBA(wrapCol.r * 255, wrapCol.g * 255, wrapCol.b * 255, 48));
+			nvgStrokeWidth(args.vg, 3.8f);
+			nvgStroke(args.vg);
+
+			traceWrapPath();
+			nvgStrokeColor(args.vg, wrapCol);
+			nvgStrokeWidth(args.vg, 1.45f);
+			nvgStroke(args.vg);
+
+			// Crisp arrowhead entering Step 1's winning pill
+			const float ahW = mm2px(1.55f);
+			const float ahH = mm2px(1.05f);
+			nvgBeginPath(args.vg);
+			nvgMoveTo(args.vg, xStart - mm2px(0.25f), yStart);
+			nvgLineTo(args.vg, xStart - mm2px(0.25f) - ahW, yStart - ahH);
+			nvgLineTo(args.vg, xStart - mm2px(0.25f) - ahW, yStart + ahH);
+			nvgClosePath(args.vg);
+			nvgFillColor(args.vg, wrapCol);
+			nvgFill(args.vg);
+
+			// Centered wrap-around Δ badge + subtle leftward return chevrons on the bottom loop rail
+			if (font) {
+				const float bx = w * 0.5f;
+				const float by = loopY;
+				const float chevOff = mm2px(3.2f);
+				const float ch = mm2px(0.85f);
+				// Small directional chevron pointing left on either side of the loop badge
+				for (float side : { -1.f, 1.f }) {
+					const float cx = bx + side * chevOff;
+					nvgBeginPath(args.vg);
+					nvgMoveTo(args.vg, cx + ch * 0.6f, by - ch);
+					nvgLineTo(args.vg, cx - ch * 0.6f, by);
+					nvgLineTo(args.vg, cx + ch * 0.6f, by + ch);
+					nvgStrokeColor(args.vg, nvgRGBA(wrapCol.r * 255, wrapCol.g * 255, wrapCol.b * 255, 195));
+					nvgStrokeWidth(args.vg, 1.0f);
+					nvgStroke(args.vg);
+				}
+
+				nvgBeginPath(args.vg);
+				nvgCircle(args.vg, bx, by, mm2px(1.75f));
+				nvgFillColor(args.vg, mIsDark ? nvgRGBA(14, 5, 26, 240) : nvgRGBA(16, 22, 34, 240));
+				nvgFill(args.vg);
+				nvgStrokeColor(args.vg, wrapCol);
+				nvgStrokeWidth(args.vg, 0.9f);
+				nvgStroke(args.vg);
+
+				char dbuf[8];
+				std::snprintf(dbuf, sizeof(dbuf), "%d", wrapChg);
+				nvgFontFaceId(args.vg, font->handle);
+				nvgFontSize(args.vg, 7.6f);
+				nvgTextAlign(args.vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+				nvgFillColor(args.vg, wrapCol);
+				nvgText(args.vg, bx, by + 0.4f, dbuf, nullptr);
+			}
+		}
+
 		// 3. Scale Name Pills (for L <= 10) or Crisp Nodes (for L = 11..16)
 		for (int t = 0; t < L; t++) {
 			const auto& ss = mSolved.steps[t];
@@ -761,8 +850,8 @@ struct ChordGraphContent : Widget {
 
 			// Bottom divider + active scale readout & scale pitch list
 			nvgBeginPath(args.vg);
-			nvgMoveTo(args.vg, padX, botY + mm2px(0.6f));
-			nvgLineTo(args.vg, w - padX, botY + mm2px(0.6f));
+			nvgMoveTo(args.vg, mm2px(3.6f), hudLineY);
+			nvgLineTo(args.vg, w - mm2px(3.6f), hudLineY);
 			nvgStrokeColor(args.vg, mIsDark ? nvgRGBA(180, 110, 255, 68) : nvgRGBA(150, 195, 245, 68));
 			nvgStrokeWidth(args.vg, 0.7f);
 			nvgStroke(args.vg);
@@ -777,7 +866,7 @@ struct ChordGraphContent : Widget {
 			char leftHud[96];
 			std::snprintf(leftHud, sizeof(leftHud), "STEP %d/%d  %s -> %s (%s)",
 				ps + 1, L, activeStep.chordLabel, activeScale.name, activeScale.parentName);
-			nvgText(args.vg, padX, h - mm2px(1.8f), leftHud, nullptr);
+			nvgText(args.vg, mm2px(3.6f), h - mm2px(1.8f), leftHud, nullptr);
 
 			// Center-right: live scale tones (highlight chord tones / active melody tone)
 			const bool isBp = (mSolved.tuning == TUNING_BP);
@@ -804,7 +893,7 @@ struct ChordGraphContent : Widget {
 			nvgFillColor(args.vg, mIsDark ? nvgRGBA(225, 195, 255, 220) : nvgRGBA(205, 225, 250, 220));
 			char rightHud[32];
 			std::snprintf(rightHud, sizeof(rightHud), "d=%d  HD=%.1f", mSolved.totalChangedNotes, mSolved.totalTenneyCost);
-			nvgText(args.vg, w - padX, h - mm2px(1.8f), rightHud, nullptr);
+			nvgText(args.vg, w - mm2px(3.6f), h - mm2px(1.8f), rightHud, nullptr);
 		}
 	}
 };
@@ -860,7 +949,7 @@ struct ChordGraphDisplay : Widget {
 	void onButton(const event::Button& e) override {
 		if (mModule && e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
 			const int L = std::max(1, std::min(mContent->mSolved.length, CS_MAX_STEPS));
-			const float padX = mm2px(3.6f);
+			const float padX = mm2px((mContent->mSolved.loopMode && L >= 2) ? 5.2f : 3.6f);
 			const float plotW = box.size.x - 2.f * padX;
 			if (e.pos.x >= padX && e.pos.x <= box.size.x - padX) {
 				int col = clamp(static_cast<int>(std::floor(((e.pos.x - padX) / plotW) * static_cast<float>(L))), 0, L - 1);

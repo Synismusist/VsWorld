@@ -262,6 +262,7 @@ struct SolvedProgression {
 	int length = 4;
 	int tuning = TUNING_5LIM;
 	int tenneyMetric = 0;
+	bool loopMode = true;
 	float equaveOct = 1.f;
 	float totalTenneyCost = 0.f;
 	int totalChangedNotes = 0;
@@ -936,6 +937,7 @@ inline void solveChordScaleProgression(
 	out.length = length;
 	out.tuning = tuning;
 	out.tenneyMetric = (tuning == TUNING_BP) ? 2 : tenneyMetric;
+	out.loopMode = loopMode;
 	out.equaveOct = equaveOctFor(tuning, out.tenneyMetric);
 
 	// 1. Build chords & candidate scales for every step
