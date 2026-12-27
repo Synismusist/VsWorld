@@ -24,6 +24,16 @@
       ]
     },
     {
+      "slug": "XLimitMonzoVCO",
+      "name": "X-Limit Monzo VCO",
+      "description": "Monzo-lattice timbre VCO with automatic Autotuner expander link",
+      "tags": [
+        "Polyphonic",
+        "Oscillator",
+        "Expander"
+      ]
+    },
+    {
       "slug": "XLimitJIAutotuner",
       "name": "X-Limit JI Autotuner (Legacy)",
       "description": "Legacy version replaced by X-Limit JI Autotuner",

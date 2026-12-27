@@ -34,6 +34,7 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
 ### Inputs & Outputs
 
 - **In — V/Oct**: Monophonic or polyphonic 1V/Oct pitch input to be quantized.
+- **In — Gate** *(optional)*: Polyphonic gate input (`>= 0.5 V`). When connected, only currently held voices participate in pairwise Tenney chord optimization (`Chord + Root` / `Chord Free`) and glow in the Tuning Circle, while released voices hold their last quantized pitch for clean ADSR release tails. Leave disconnected to treat all polyphonic channels as active.
 - **In — Root**: 1V/Oct reference root voltage ($V_R$). Leave disconnected (`0 V` / C4) or feed a fixed pitch for **static just intonation**, or modulate it with a bassline / chord root for **dynamic just intonation**.
 - **Out — V/Oct**: Quantized 1V/Oct output (matching the channel count of `V/Oct`).
 
@@ -160,3 +161,20 @@ All of these subsystems can be combined into a single unified Pythagorean lattic
 ### Further Reading
 
 For more background on 5-limit and X-limit just intonation, check out this article by Felix Roos: https://loophole-letters.vercel.app/5limit-just-intonation — several of the included presets are inspired by the scales in that article.
+
+---
+
+## X-Limit Monzo VCO
+
+![X-Limit Monzo VCO](docs/vco_monzo_dark.png)
+
+A 16-voice polyphonic additive VCO that derives its partial spectrum directly from a **Monzo lattice**, filtered by **Tenney harmonic height** and minimum cent spacing (`Spread`) so the timbre matches your just intonation tuning system without muddy partial clumping.
+
+- **Automatic VCV Expander Link (`Link`):** Place **X-Limit Monzo VCO** directly to the **left or right** of **X-Limit JI Autotuner** and the OLED turns green (`LINKED TO AUTOTUNER`), automatically inheriting all 8 active generators, bounds, and Tenney metric (including Octave-equivalent and Tritave-equivalent for Bohlen-Pierce).
+- **Standalone 8-Row Table:** When not docked next to an Autotuner (or when `Link` is toggled off), use all 8 built-in generator rows (`a/b` up to `1024` + `Depth`, aligned 1-to-1 with X-Limit JI Autotuner).
+- **Lattice Mode Dropdown** *(on-panel OLED dropdown)*:
+  - **Overtone (`OVERTONE`, default)**: Pure upward overtones ($\prod R_i^{e_i}$, e.g. `1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 15, 16…` for 5-limit or `1, 3, 5, 7, 9, 15, 21…` for Bohlen-Pierce).
+  - **Subharmonic (`SUBHARMONIC`)**: True acoustic undertones below the fundamental ($1, 1/2, 1/3, 1/4, 1/5, 1/6…$, Trautonium / Partch utonality with automatic subsonic fadeout below 28 Hz).
+  - **Full Lattice (`FULL LATTICE`)**: Mixed positive and negative exponents for experimental bell-like / chordal microtonal timbres.
+- **Controls:** 8 generator rows (`a`, `b`, `Depth`), `Link`, `Partials` (`4..24`), `Spread` (`0..200c` minimum spacing + `Spr CV`), `Tilt` (+ `Tlt CV`), `Tenney` (simplicity weighting), `Pitch`, `Fine`.
+- **Outputs:** `Poly` and `Mix` (±5 V).

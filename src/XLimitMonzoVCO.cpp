@@ -1,0 +1,1199 @@
+#include "plugin.hpp"
+#include "SetharesDsp.hpp"
+#include "VsWorldExpander.hpp"
+#include "VsWorldUi.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <mutex>
+#include <vector>
+
+namespace {
+
+using namespace rack;
+using namespace vsworld;
+
+struct XLimitMonzoVCO : Module {
+	static constexpr int NUM_GENS = EXPANDER_NUM_GENERATORS; // 8 generators, matching X-Limit JI Autotuner
+	static constexpr int PARAM_CHECK_DIV = 32;
+
+	enum ParamId {
+		H0_PARAM = 0,
+		H1_PARAM,
+		H2_PARAM,
+		H3_PARAM,
+		H4_PARAM,
+		H5_PARAM,
+		H6_PARAM,
+		H7_PARAM,
+
+		S0_PARAM,
+		S1_PARAM,
+		S2_PARAM,
+		S3_PARAM,
+		S4_PARAM,
+		S5_PARAM,
+		S6_PARAM,
+		S7_PARAM,
+
+		D0_PARAM,
+		D1_PARAM,
+		D2_PARAM,
+		D3_PARAM,
+		D4_PARAM,
+		D5_PARAM,
+		D6_PARAM,
+		D7_PARAM,
+
+		LINK_PARAM,
+		LATTICE_PARAM,
+		PARTIALS_PARAM,
+		SPREAD_PARAM,
+
+		PITCH_PARAM,
+		FINE_PARAM,
+		TILT_PARAM,
+		TENNEY_BIAS_PARAM,
+
+		PARAMS_LEN
+	};
+	enum InputId {
+		VOCT_INPUT,
+		TILT_CV_INPUT,
+		SPREAD_CV_INPUT,
+		INPUTS_LEN
+	};
+	enum OutputId {
+		POLY_OUTPUT,
+		MIX_OUTPUT,
+		OUTPUTS_LEN
+	};
+	enum LightId {
+		LINK_LIGHT,
+		LIGHTS_LEN
+	};
+
+	enum LatticeMode {
+		LATTICE_OVERTONE = 0,
+		LATTICE_SUBHARMONIC = 1,
+		LATTICE_FULL = 2,
+		NUM_LATTICE_MODES = 3
+	};
+
+	struct GenDim {
+		float log2Val;
+		float unitTenney;
+		int lb;
+		int ub;
+	};
+
+	struct PartialCand {
+		float log2Ratio;
+		float ratio;
+		float tenney;
+	};
+
+	int mPanelTheme = THEME_RACK;
+	int mNumPartials = 16;
+
+	std::array<float, MAX_PARTIALS> mActiveRatios{};
+	std::array<float, MAX_PARTIALS> mActiveAmps{};
+	std::array<float, MAX_PARTIALS> mSmoothedRatios{};
+	std::array<float, MAX_PARTIALS> mSmoothedAmps{};
+	std::array<std::array<float, MAX_PARTIALS>, PORT_MAX_CHANNELS> mPhases{};
+	bool mSpectrumSettled = false;
+
+	// Stage A/B zero-allocation scratch buffers & chosen-partial cache
+	std::vector<GenDim> mScratchDims;
+	std::vector<PartialCand> mScratchCands;
+	std::array<PartialCand, MAX_PARTIALS> mCachedChosen{};
+	int mCachedChosenCount = 0;
+
+	// Per-channel frequency, phase-increment & effective-gain cache
+	float mCachedSampleTime = 0.f;
+	std::array<float, PORT_MAX_CHANNELS> mCachedPitchSum{};
+	std::array<float, PORT_MAX_CHANNELS> mCachedFreq0{};
+	std::array<int, PORT_MAX_CHANNELS> mCachedActiveCount{};
+	std::array<std::array<uint8_t, MAX_PARTIALS>, PORT_MAX_CHANNELS> mCachedActiveIdx{};
+	std::array<std::array<float, MAX_PARTIALS>, PORT_MAX_CHANNELS> mCachedPhaseInc{};
+	std::array<std::array<float, MAX_PARTIALS>, PORT_MAX_CHANNELS> mCachedEffAmp{};
+
+	dsp::ClockDivider mParamDivider;
+
+	// Cache for rebuild detection
+	bool mInit = false;
+	bool mLastLinked = false;
+	int mLastLatticeMode = -1;
+	uint64_t mLastExpanderVer = 0;
+	std::array<int, NUM_GENS> mLastH{};
+	std::array<int, NUM_GENS> mLastS{};
+	std::array<int, NUM_GENS> mLastD{};
+	int mLastPartials = -1;
+	float mLastSpread = -999.f;
+	float mLastTilt = -999.f;
+	float mLastTenneyBias = -999.f;
+
+	// UI telemetry snapshot
+	mutable std::mutex mUiMutex;
+	std::atomic<uint64_t> mUiVersion{0};
+	std::array<float, MAX_PARTIALS> mUiRatios{};
+	std::array<float, MAX_PARTIALS> mUiAmps{};
+	int mUiNumPartials = 16;
+	bool mUiLinked = false;
+	int mUiTenneyMetric = 0;
+	int mUiLatticeMode = LATTICE_OVERTONE;
+	std::array<int, NUM_GENS> mUiDispH{{ 2, 3, 5, 7, 11, 13, 17, 19 }};
+	std::array<int, NUM_GENS> mUiDispS{{ 1, 1, 1, 1, 1, 1, 1, 1 }};
+	std::array<int, NUM_GENS> mUiDispLB{{ 0, 0, 0, 0, 0, 0, 0, 0 }};
+	std::array<int, NUM_GENS> mUiDispUB{{ 4, 2, 1, 0, 0, 0, 0, 0 }};
+	std::array<std::atomic<float>, PORT_MAX_CHANNELS> mActiveIntervals{};
+	std::atomic<int> mActiveIntervalCount{0};
+
+	XLimitMonzoVCO() {
+		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
+
+		static constexpr float defH[NUM_GENS] = { 2.f, 3.f, 5.f, 7.f, 11.f, 13.f, 17.f, 19.f };
+		static constexpr float defD[NUM_GENS] = { 4.f, 2.f, 1.f, 0.f, 0.f, 0.f, 0.f, 0.f };
+		for (int i = 0; i < NUM_GENS; i++) {
+			configParam(H0_PARAM + i, 1.f, 1024.f, defH[i], "Generator Harmonic");
+			paramQuantities[H0_PARAM + i]->snapEnabled = true;
+			configParam(S0_PARAM + i, 1.f, 1024.f, 1.f, "Generator Subharmonic");
+			paramQuantities[S0_PARAM + i]->snapEnabled = true;
+			configParam(D0_PARAM + i, 0.f, 8.f, defD[i], "Generator Depth");
+			paramQuantities[D0_PARAM + i]->snapEnabled = true;
+		}
+
+		configSwitch(LINK_PARAM, 0.f, 1.f, 1.f, "Expander Link to adjacent X-Limit JI Autotuner", {"Standalone", "Auto-Link"});
+		configSwitch(LATTICE_PARAM, 0.f, 2.f, static_cast<float>(LATTICE_OVERTONE), "Lattice mode",
+			{"Overtone (e >= 0)", "Subharmonic (e <= 0)", "Full Lattice (signed e)"});
+		configParam(PARTIALS_PARAM, 4.f, static_cast<float>(MAX_PARTIALS), 16.f, "Partials");
+		paramQuantities[PARTIALS_PARAM]->snapEnabled = true;
+		configParam(SPREAD_PARAM, 0.f, 200.f, 35.f, "Minimum Partial Spacing", " cents");
+
+		configParam(PITCH_PARAM, -4.f, 4.f, 0.f, "Pitch", " oct");
+		configParam(FINE_PARAM, -1.f, 1.f, 0.f, "Fine tune", " semitones");
+		configParam(TILT_PARAM, 0.2f, 2.5f, 0.95f, "Spectral Tilt");
+		configParam(TENNEY_BIAS_PARAM, 0.f, 1.f, 0.5f, "Tenney Simplicity Bias", "%", 0.f, 100.f);
+
+		configLight(LINK_LIGHT, "Autotuner Expander Linked");
+		lights[LINK_LIGHT].setBrightness(0.f);
+
+		configInput(VOCT_INPUT, "V/Oct");
+		configInput(TILT_CV_INPUT, "Tilt CV");
+		configInput(SPREAD_CV_INPUT, "Spread CV");
+		configOutput(POLY_OUTPUT, "Polyphonic Audio");
+		configOutput(MIX_OUTPUT, "Mixed Audio");
+
+		for (int k = 0; k < MAX_PARTIALS; k++) {
+			mActiveRatios[k] = static_cast<float>(k + 1);
+			mSmoothedRatios[k] = static_cast<float>(k + 1);
+		}
+		computePartialAmps(16, 0.95f, 0.f, mActiveAmps);
+		mSmoothedAmps = mActiveAmps;
+
+		mScratchDims.reserve(NUM_GENS);
+		mScratchCands.reserve(4096);
+		mCachedPitchSum.fill(-999.f);
+		mCachedFreq0.fill(dsp::FREQ_C4);
+		mCachedActiveCount.fill(0);
+
+		mParamDivider.setDivision(PARAM_CHECK_DIV);
+	}
+
+	json_t* dataToJson() override {
+		json_t* rootJ = json_object();
+		json_object_set_new(rootJ, "panelTheme", json_integer(mPanelTheme));
+		return rootJ;
+	}
+
+	void dataFromJson(json_t* rootJ) override {
+		json_t* themeJ = json_object_get(rootJ, "panelTheme");
+		if (themeJ) {
+			mPanelTheme = clamp(static_cast<int>(json_integer_value(themeJ)), 0, 2);
+		}
+	}
+
+	const AutotunerExpanderMessage* findAdjacentAutotuner() {
+		if (params[LINK_PARAM].getValue() < 0.5f) {
+			return nullptr;
+		}
+		if (leftExpander.module && leftExpander.module->model == modelXLimitJIAutotuner && leftExpander.module->rightExpander.consumerMessage) {
+			auto* msg = static_cast<const AutotunerExpanderMessage*>(leftExpander.module->rightExpander.consumerMessage);
+			if (msg->valid) return msg;
+		}
+		if (rightExpander.module && rightExpander.module->model == modelXLimitJIAutotuner && rightExpander.module->leftExpander.consumerMessage) {
+			auto* msg = static_cast<const AutotunerExpanderMessage*>(rightExpander.module->leftExpander.consumerMessage);
+			if (msg->valid) return msg;
+		}
+		return nullptr;
+	}
+
+	static float primeTenneyHeight(int num, int den, int tenneyMetric) {
+		const int ignoredPrime = (tenneyMetric == 0) ? 2 : (tenneyMetric == 2 ? 3 : 0);
+		auto factorCost = [&](int n) -> float {
+			float cost = 0.f;
+			int x = n;
+			while ((x & 1) == 0) {
+				if (ignoredPrime != 2) cost += 1.f;
+				x >>= 1;
+			}
+			for (int p = 3; p * p <= x; p += 2) {
+				while (x % p == 0) {
+					if (p != ignoredPrime) cost += std::log2(static_cast<float>(p));
+					x /= p;
+				}
+			}
+			if (x > 1 && x != ignoredPrime) {
+				cost += std::log2(static_cast<float>(x));
+			}
+			return cost;
+		};
+		int a = num, b = den;
+		while (b != 0) {
+			int t = a % b;
+			a = b;
+			b = t;
+		}
+		if (a > 1) {
+			num /= a;
+			den /= a;
+		}
+		return factorCost(num) + factorCost(den);
+	}
+
+	// Stage A: rebuild monzo partial lattice only when generators / lattice mode / partials / spread change.
+	// Uses pre-allocated scratch buffers for zero heap allocations on the audio thread.
+	void buildMonzoLattice(
+		const int* hArr,
+		const int* sArr,
+		const int* lbArr,
+		const int* ubArr,
+		int numGens,
+		int latticeMode,
+		int tenneyMetric,
+		int wantPartials,
+		float minSpreadCents
+	) {
+		const bool overtoneOnly = (latticeMode == LATTICE_OVERTONE);
+		const bool subharmonicOnly = (latticeMode == LATTICE_SUBHARMONIC);
+		const bool oneSided = overtoneOnly || subharmonicOnly;
+
+		mScratchDims.clear();
+		for (int g = 0; g < numGens; g++) {
+			if (lbArr[g] > ubArr[g] || (lbArr[g] == 0 && ubArr[g] == 0))
+				continue;
+			int h = std::max(1, hArr[g]);
+			int s = std::max(1, sArr[g]);
+			if (h == s)
+				continue;
+
+			if (oneSided) {
+				if (h < s) {
+					std::swap(h, s);
+				}
+				const int maxExp = clamp(std::max(std::abs(lbArr[g]), std::abs(ubArr[g])), 1, 6);
+				mScratchDims.push_back({
+					std::log2(static_cast<float>(h) / static_cast<float>(s)),
+					primeTenneyHeight(h, s, 1),
+					0,
+					maxExp
+				});
+			}
+			else {
+				const int lb = clamp(lbArr[g], -6, 6);
+				const int ub = clamp(ubArr[g], -6, 6);
+				if (lb > ub)
+					continue;
+				mScratchDims.push_back({
+					std::log2(static_cast<float>(h) / static_cast<float>(s)),
+					primeTenneyHeight(h, s, tenneyMetric),
+					lb,
+					ub
+				});
+			}
+		}
+
+		if (oneSided && mScratchDims.size() > 1) {
+			std::sort(mScratchDims.begin(), mScratchDims.end(), [](const GenDim& a, const GenDim& b) {
+				return a.log2Val > b.log2Val;
+			});
+		}
+
+		mScratchCands.clear();
+		if (!mScratchDims.empty()) {
+			const float maxLog2 = overtoneOnly ? 5.6f : 4.35f;
+			struct Builder {
+				const std::vector<GenDim>* dims;
+				std::vector<PartialCand>* cands;
+				int maxCands;
+				int maxNodes;
+				int nodes;
+				float maxLog2;
+				bool oneSided;
+				bool subharmonicOnly;
+
+				void dfs(size_t idx, float curLog, float curTenney) {
+					if (static_cast<int>(cands->size()) >= maxCands || ++nodes > maxNodes)
+						return;
+					if (idx == dims->size()) {
+						if (curLog > 0.02f && curLog <= maxLog2) {
+							const float signedLog = subharmonicOnly ? -curLog : curLog;
+							cands->push_back({signedLog, std::pow(2.f, signedLog), curTenney});
+						}
+						return;
+					}
+					const auto& d = (*dims)[idx];
+					if (oneSided) {
+						for (int e = 0; e <= d.ub; e++) {
+							const float nl = curLog + e * d.log2Val;
+							if (nl > maxLog2)
+								break;
+							dfs(idx + 1, nl, curTenney + e * d.unitTenney);
+						}
+					}
+					else {
+						int span = std::max(std::abs(d.lb), std::abs(d.ub));
+						for (int mag = 0; mag <= span; mag++) {
+							if (mag == 0) {
+								if (d.lb <= 0 && 0 <= d.ub) {
+									dfs(idx + 1, curLog, curTenney);
+								}
+							}
+							else {
+								if (mag >= d.lb && mag <= d.ub) {
+									dfs(idx + 1, curLog + mag * d.log2Val, curTenney + mag * d.unitTenney);
+								}
+								if (-mag >= d.lb && -mag <= d.ub) {
+									dfs(idx + 1, curLog - mag * d.log2Val, curTenney + mag * d.unitTenney);
+								}
+							}
+						}
+					}
+				}
+			};
+			Builder b{&mScratchDims, &mScratchCands, 4096, 16384, 0, maxLog2, oneSided, subharmonicOnly};
+			b.dfs(0, 0.f, 0.f);
+		}
+
+		if (oneSided) {
+			std::sort(mScratchCands.begin(), mScratchCands.end(), [](const PartialCand& a, const PartialCand& b) {
+				const float da = std::fabs(a.log2Ratio);
+				const float db = std::fabs(b.log2Ratio);
+				if (std::fabs(da - db) > 1e-4f)
+					return da < db;
+				return a.tenney < b.tenney;
+			});
+		}
+		else {
+			std::sort(mScratchCands.begin(), mScratchCands.end(), [](const PartialCand& a, const PartialCand& b) {
+				const float scoreA = a.tenney + 0.55f * a.log2Ratio;
+				const float scoreB = b.tenney + 0.55f * b.log2Ratio;
+				return scoreA < scoreB;
+			});
+		}
+
+		const float minSpreadOct = minSpreadCents / 1200.f;
+		int chosenCount = 0;
+		mCachedChosen[chosenCount++] = {0.f, 1.f, 0.f};
+
+		for (const auto& c : mScratchCands) {
+			if (chosenCount >= wantPartials)
+				break;
+			bool tooClose = false;
+			for (int j = 0; j < chosenCount; j++) {
+				if (std::fabs(c.log2Ratio - mCachedChosen[j].log2Ratio) < std::max(0.015f, minSpreadOct)) {
+					tooClose = true;
+					break;
+				}
+			}
+			if (!tooClose) {
+				mCachedChosen[chosenCount++] = c;
+			}
+		}
+
+		int harmFallback = 2;
+		while (chosenCount < wantPartials && harmFallback <= 64) {
+			const float lgAbs = std::log2(static_cast<float>(harmFallback));
+			const float lg = subharmonicOnly ? -lgAbs : lgAbs;
+			bool dup = false;
+			for (int j = 0; j < chosenCount; j++) {
+				if (std::fabs(lg - mCachedChosen[j].log2Ratio) < 0.02f) {
+					dup = true;
+					break;
+				}
+			}
+			if (!dup) {
+				const float ratio = subharmonicOnly ? (1.f / static_cast<float>(harmFallback)) : static_cast<float>(harmFallback);
+				mCachedChosen[chosenCount++] = {lg, ratio, lgAbs};
+			}
+			harmFallback++;
+		}
+
+		std::sort(mCachedChosen.begin(), mCachedChosen.begin() + chosenCount, [](const PartialCand& a, const PartialCand& b) {
+			return std::fabs(a.log2Ratio) < std::fabs(b.log2Ratio);
+		});
+
+		mCachedChosenCount = chosenCount;
+		mNumPartials = chosenCount;
+		for (int k = 0; k < chosenCount; k++) {
+			mActiveRatios[k] = mCachedChosen[k].ratio;
+		}
+		for (int k = chosenCount; k < MAX_PARTIALS; k++) {
+			mActiveRatios[k] = static_cast<float>(k + 1);
+		}
+	}
+
+	// Stage B: ultra-fast amplitude update from cached chosen partials (runs on Tilt/Tenney modulation without DFS!)
+	void recomputeMonzoAmps(float tilt, float tenneyBias) {
+		mActiveAmps.fill(0.f);
+		float sumSq = 0.f;
+		for (int k = 0; k < mCachedChosenCount; k++) {
+			const float r = mCachedChosen[k].ratio;
+			const float invOrRatio = (r >= 1.f) ? r : (1.f / std::max(1e-4f, r));
+			const float tiltGain = std::pow(invOrRatio, -tilt);
+			const float tenneyGain = 1.f / (1.f + tenneyBias * 0.45f * mCachedChosen[k].tenney);
+			const float a = tiltGain * tenneyGain;
+			mActiveAmps[k] = a;
+			sumSq += a * a;
+		}
+		const float norm = (sumSq > 1e-6f) ? (1.f / std::sqrt(sumSq)) : 1.f;
+		for (int k = 0; k < mCachedChosenCount; k++) {
+			mActiveAmps[k] *= norm;
+		}
+	}
+
+	void rebuildChannelCache(int c, float freq0, float dt) {
+		int cnt = 0;
+		const int nP = mNumPartials;
+		for (int k = 0; k < nP; k++) {
+			const float amp = mSmoothedAmps[k];
+			if (amp <= 1e-5f)
+				continue;
+			const float fkHz = freq0 * mSmoothedRatios[k];
+			const float fkDt = fkHz * dt;
+			const float bandGain = nyquistFade(fkDt) * subsonicFade(fkHz);
+			if (bandGain <= 0.f)
+				continue;
+			mCachedActiveIdx[c][cnt] = static_cast<uint8_t>(k);
+			mCachedPhaseInc[c][cnt] = fkDt;
+			mCachedEffAmp[c][cnt] = amp * bandGain;
+			cnt++;
+		}
+		mCachedActiveCount[c] = cnt;
+	}
+
+	void updateSpectrumIfNeeded() {
+		const AutotunerExpanderMessage* expMsg = findAdjacentAutotuner();
+		const bool linked = (expMsg != nullptr);
+		lights[LINK_LIGHT].setBrightness(linked ? 1.f : 0.f);
+
+		const int latticeMode = clamp(static_cast<int>(std::round(params[LATTICE_PARAM].getValue())), 0, NUM_LATTICE_MODES - 1);
+
+		std::array<int, NUM_GENS> curH{};
+		std::array<int, NUM_GENS> curS{};
+		std::array<int, NUM_GENS> curD{};
+		for (int i = 0; i < NUM_GENS; i++) {
+			curH[i] = clamp(static_cast<int>(std::round(params[H0_PARAM + i].getValue())), 1, 1024);
+			curS[i] = clamp(static_cast<int>(std::round(params[S0_PARAM + i].getValue())), 1, 1024);
+			curD[i] = clamp(static_cast<int>(std::round(params[D0_PARAM + i].getValue())), 0, 8);
+		}
+
+		const int wantPartials = clamp(static_cast<int>(std::round(params[PARTIALS_PARAM].getValue())), 4, MAX_PARTIALS);
+		float spread = params[SPREAD_PARAM].getValue();
+		if (inputs[SPREAD_CV_INPUT].isConnected()) {
+			spread = clamp(spread + inputs[SPREAD_CV_INPUT].getVoltage() * 20.f, 0.f, 200.f);
+		}
+		float tilt = params[TILT_PARAM].getValue();
+		if (inputs[TILT_CV_INPUT].isConnected()) {
+			tilt = clamp(tilt + inputs[TILT_CV_INPUT].getVoltage() * 0.25f, 0.2f, 2.5f);
+		}
+		const float tenneyBias = params[TENNEY_BIAS_PARAM].getValue();
+
+		const uint64_t expVer = linked ? expMsg->scaleVersion : 0;
+		const bool latticeChanged = !mInit || (linked != mLastLinked)
+			|| (latticeMode != mLastLatticeMode)
+			|| (linked && expVer != mLastExpanderVer)
+			|| (!linked && (curH != mLastH || curS != mLastS || curD != mLastD))
+			|| (wantPartials != mLastPartials)
+			|| (std::fabs(spread - mLastSpread) > 0.25f);
+
+		const bool ampsChanged = latticeChanged
+			|| (std::fabs(tilt - mLastTilt) > 1e-3f)
+			|| (std::fabs(tenneyBias - mLastTenneyBias) > 1e-3f);
+
+		if (!ampsChanged)
+			return;
+
+		std::array<int, NUM_GENS> dispH = curH;
+		std::array<int, NUM_GENS> dispS = curS;
+		std::array<int, NUM_GENS> dispLB{};
+		std::array<int, NUM_GENS> dispUB{};
+		int activeMetric = mUiTenneyMetric;
+
+		if (latticeChanged) {
+			if (linked) {
+				activeMetric = expMsg->tenneyMetric;
+				dispH = expMsg->h;
+				dispS = expMsg->s;
+				dispLB = expMsg->lb;
+				dispUB = expMsg->ub;
+				buildMonzoLattice(expMsg->h.data(), expMsg->s.data(), expMsg->lb.data(), expMsg->ub.data(),
+					NUM_GENS, latticeMode, activeMetric, wantPartials, spread);
+			}
+			else {
+				std::array<int, NUM_GENS> lb{};
+				std::array<int, NUM_GENS> ub{};
+				for (int i = 0; i < NUM_GENS; i++) {
+					lb[i] = -curD[i];
+					ub[i] = curD[i];
+					if (latticeMode == LATTICE_OVERTONE) {
+						dispLB[i] = 0;
+						dispUB[i] = curD[i];
+					}
+					else if (latticeMode == LATTICE_SUBHARMONIC) {
+						dispLB[i] = -curD[i];
+						dispUB[i] = 0;
+					}
+					else {
+						dispLB[i] = -curD[i];
+						dispUB[i] = curD[i];
+					}
+				}
+				bool has2 = false, has3 = false;
+				for (int i = 0; i < NUM_GENS; i++) {
+					if (curD[i] > 0) {
+						if ((curH[i] % 2 == 0) || (curS[i] % 2 == 0)) has2 = true;
+						if ((curH[i] % 3 == 0) || (curS[i] % 3 == 0)) has3 = true;
+					}
+				}
+				activeMetric = (!has2 && has3) ? 2 : 0;
+				buildMonzoLattice(curH.data(), curS.data(), lb.data(), ub.data(),
+					NUM_GENS, latticeMode, activeMetric, wantPartials, spread);
+			}
+		}
+
+		recomputeMonzoAmps(tilt, tenneyBias);
+		mSpectrumSettled = false;
+
+		{
+			std::lock_guard<std::mutex> lock(mUiMutex);
+			mUiRatios = mActiveRatios;
+			mUiAmps = mActiveAmps;
+			mUiNumPartials = mNumPartials;
+			if (latticeChanged) {
+				mUiLinked = linked;
+				mUiTenneyMetric = activeMetric;
+				mUiLatticeMode = latticeMode;
+				mUiDispH = dispH;
+				mUiDispS = dispS;
+				mUiDispLB = dispLB;
+				mUiDispUB = dispUB;
+			}
+		}
+		mUiVersion.fetch_add(1, std::memory_order_release);
+
+		mInit = true;
+		mLastLinked = linked;
+		mLastLatticeMode = latticeMode;
+		mLastExpanderVer = expVer;
+		mLastH = curH;
+		mLastS = curS;
+		mLastD = curD;
+		mLastPartials = wantPartials;
+		mLastSpread = spread;
+		mLastTilt = tilt;
+		mLastTenneyBias = tenneyBias;
+	}
+
+	void process(const ProcessArgs& args) override {
+		if (mParamDivider.process()) {
+			updateSpectrumIfNeeded();
+		}
+
+		const int channels = std::max(1, inputs[VOCT_INPUT].getChannels());
+		outputs[POLY_OUTPUT].setChannels(channels);
+
+		const float pitchOct = params[PITCH_PARAM].getValue() + params[FINE_PARAM].getValue() / 12.f;
+		const float dt = args.sampleTime;
+		const auto& lut = getSineLut();
+
+		const bool dtChanged = (dt != mCachedSampleTime);
+		if (dtChanged) {
+			mCachedSampleTime = dt;
+		}
+
+		bool spectrumMoved = false;
+		if (!mSpectrumSettled) {
+			const float smoothAlpha = std::min(1.f, dt * 80.f);
+			float maxDelta = 0.f;
+			for (int k = 0; k < MAX_PARTIALS; k++) {
+				const float dr = mActiveRatios[k] - mSmoothedRatios[k];
+				const float da = mActiveAmps[k] - mSmoothedAmps[k];
+				mSmoothedRatios[k] += smoothAlpha * dr;
+				mSmoothedAmps[k] += smoothAlpha * da;
+				maxDelta = std::max(maxDelta, std::max(std::fabs(dr), std::fabs(da)));
+			}
+			spectrumMoved = true;
+			if (maxDelta < 1e-5f) {
+				mSmoothedRatios = mActiveRatios;
+				mSmoothedAmps = mActiveAmps;
+				mSpectrumSettled = true;
+			}
+		}
+
+		float minV = 1e9f;
+		std::array<float, PORT_MAX_CHANNELS> chVolts{};
+		for (int c = 0; c < channels; c++) {
+			const float v = inputs[VOCT_INPUT].getPolyVoltage(c);
+			chVolts[c] = v;
+			if (v < minV) minV = v;
+		}
+		if (channels > 1) {
+			int ivCnt = 0;
+			for (int c = 0; c < channels; c++) {
+				const float dv = chVolts[c] - minV;
+				if (dv > 0.005f) {
+					mActiveIntervals[ivCnt++].store(dv, std::memory_order_relaxed);
+				}
+			}
+			mActiveIntervalCount.store(ivCnt, std::memory_order_release);
+		}
+		else {
+			mActiveIntervalCount.store(0, std::memory_order_release);
+		}
+
+		float mixSum = 0.f;
+		const float mixScale = 1.f / std::sqrt(static_cast<float>(channels));
+
+		for (int c = 0; c < channels; c++) {
+			const float pitchSum = clamp(chVolts[c] + pitchOct, -6.f, 7.f);
+			const bool pitchChanged = (pitchSum != mCachedPitchSum[c]);
+			if (pitchChanged) {
+				mCachedPitchSum[c] = pitchSum;
+				mCachedFreq0[c] = dsp::FREQ_C4 * std::pow(2.f, pitchSum);
+			}
+			if (pitchChanged || spectrumMoved || dtChanged) {
+				rebuildChannelCache(c, mCachedFreq0[c], dt);
+			}
+
+			float sample = 0.f;
+			auto& ph = mPhases[c];
+			const int activeCnt = mCachedActiveCount[c];
+			const auto& idxs = mCachedActiveIdx[c];
+			const auto& incs = mCachedPhaseInc[c];
+			const auto& amps = mCachedEffAmp[c];
+
+			for (int j = 0; j < activeCnt; j++) {
+				const int k = idxs[j];
+				float p = ph[k] + incs[j];
+				if (p >= 1.f) {
+					p -= std::floor(p);
+				}
+				ph[k] = p;
+				sample += amps[j] * lut.lookup(p);
+			}
+
+			const float outV = softLimit5V(sample * 4.5f);
+			outputs[POLY_OUTPUT].setVoltage(outV, c);
+			mixSum += outV;
+		}
+
+		outputs[MIX_OUTPUT].setVoltage(softLimit5V(mixSum * mixScale));
+	}
+};
+
+struct MonzoOledBezel : Widget {
+	bool mIsDark = true;
+	void draw(const DrawArgs& args) override {
+		drawOledBezel(args.vg, box.size.x, box.size.y, mIsDark);
+	}
+};
+
+struct MonzoOledContent : Widget {
+	bool mIsDark = true;
+	bool mLinked = false;
+	int mNumPartials = 16;
+	int mTenneyMetric = 0;
+	int mLatticeMode = XLimitMonzoVCO::LATTICE_OVERTONE;
+	std::array<float, MAX_PARTIALS> mRatios{};
+	std::array<float, MAX_PARTIALS> mAmps{};
+	std::array<float, DISSONANCE_CURVE_POINTS> mCurve{};
+
+	MonzoOledContent() {
+		static constexpr float defR[16] = {
+			1.f, 2.f, 3.f, 4.f, 5.f, 6.f, 8.f, 9.f,
+			10.f, 12.f, 15.f, 16.f, 18.f, 20.f, 24.f, 25.f
+		};
+		for (int k = 0; k < 16; k++) mRatios[k] = defR[k];
+		computePartialAmps(16, 0.95f, 0.f, mAmps);
+		computeDissonanceCurve(mRatios.data(), mAmps.data(), 16, 261.6256f, 1.f, mCurve);
+	}
+
+	void draw(const DrawArgs& args) override {
+		const float w = box.size.x;
+		const float h = box.size.y;
+		const float padX = mm2px(2.5f);
+		const float plotX = padX;
+		const float plotW = w - 2.f * padX;
+
+		// 1. Upper band: Monzo partials
+		const float specTop = mm2px(5.6f);
+		const float specBot = mm2px(16.8f);
+		const float specH = specBot - specTop;
+
+		nvgBeginPath(args.vg);
+		nvgMoveTo(args.vg, plotX, specBot);
+		nvgLineTo(args.vg, plotX + plotW, specBot);
+		nvgStrokeColor(args.vg, mIsDark ? nvgRGBA(185, 115, 255, 60) : nvgRGBA(165, 200, 255, 55));
+		nvgStrokeWidth(args.vg, 0.7f);
+		nvgStroke(args.vg);
+
+		const bool isSub = (mLatticeMode == XLimitMonzoVCO::LATTICE_SUBHARMONIC);
+		const float maxLogRatio = 4.6f;
+		for (int k = 0; k < mNumPartials; k++) {
+			const float a = mAmps[k];
+			if (a <= 1e-3f) continue;
+			const float r = std::max(1e-4f, mRatios[k]);
+			const float lg = isSub ? -std::log2(r) : std::log2(r);
+			if (lg < 0.f || lg > maxLogRatio) continue;
+			const float normX = isSub ? (1.f - lg / maxLogRatio) : (lg / maxLogRatio);
+			const float bx = plotX + normX * plotW;
+			const float bh = std::min(1.f, a * 1.45f) * specH;
+			const float hue = (isSub ? (-lg) : lg) - std::floor(isSub ? (-lg) : lg);
+
+			nvgBeginPath(args.vg);
+			nvgMoveTo(args.vg, bx, specBot);
+			nvgLineTo(args.vg, bx, specBot - bh);
+			nvgStrokeColor(args.vg, nvgHSLA(hue, 0.95f, 0.58f, 65));
+			nvgStrokeWidth(args.vg, 3.0f);
+			nvgStroke(args.vg);
+
+			nvgBeginPath(args.vg);
+			nvgMoveTo(args.vg, bx, specBot);
+			nvgLineTo(args.vg, bx, specBot - bh);
+			nvgStrokeColor(args.vg, nvgHSLA(hue, 0.90f, 0.64f, 240));
+			nvgStrokeWidth(args.vg, 1.35f);
+			nvgStroke(args.vg);
+		}
+
+		// 2. Lower band: Sethares Dissonance Curve
+		const float curveTop = mm2px(19.2f);
+		const float curveBot = mm2px(36.8f);
+		const float curveH = curveBot - curveTop;
+
+		nvgBeginPath(args.vg);
+		nvgMoveTo(args.vg, plotX, curveBot);
+		for (int i = 0; i < DISSONANCE_CURVE_POINTS; i++) {
+			const float fx = plotX + (static_cast<float>(i) / static_cast<float>(DISSONANCE_CURVE_POINTS - 1)) * plotW;
+			const float fy = curveBot - mCurve[i] * curveH;
+			nvgLineTo(args.vg, fx, fy);
+		}
+		nvgLineTo(args.vg, plotX + plotW, curveBot);
+		nvgClosePath(args.vg);
+		NVGpaint fillGrad = nvgLinearGradient(args.vg, 0.f, curveTop, 0.f, curveBot,
+			mLinked ? nvgRGBA(80, 235, 175, 80)
+				: (mIsDark ? nvgRGBA(190, 75, 255, 85) : nvgRGBA(95, 185, 255, 80)),
+			nvgRGBA(0, 0, 0, 0));
+		nvgFillPaint(args.vg, fillGrad);
+		nvgFill(args.vg);
+
+		nvgBeginPath(args.vg);
+		for (int i = 0; i < DISSONANCE_CURVE_POINTS; i++) {
+			const float fx = plotX + (static_cast<float>(i) / static_cast<float>(DISSONANCE_CURVE_POINTS - 1)) * plotW;
+			const float fy = curveBot - mCurve[i] * curveH;
+			if (i == 0) nvgMoveTo(args.vg, fx, fy);
+			else nvgLineTo(args.vg, fx, fy);
+		}
+		nvgStrokeColor(args.vg, mLinked ? nvgRGBA(145, 255, 210, 240)
+			: (mIsDark ? nvgRGBA(238, 200, 255, 245) : nvgRGBA(195, 235, 255, 245)));
+		nvgStrokeWidth(args.vg, 1.35f);
+		nvgStroke(args.vg);
+
+		std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+		if (font) {
+			nvgFontFaceId(args.vg, font->handle);
+			nvgFontSize(args.vg, 7.8f);
+			nvgTextLetterSpacing(args.vg, 0.3f);
+			NVGcolor hudCol = mIsDark ? nvgRGBA(210, 178, 250, 195) : nvgRGBA(195, 215, 242, 195);
+			NVGcolor linkCol = nvgRGBA(105, 250, 185, 245);
+
+			nvgFillColor(args.vg, mLinked ? linkCol : hudCol);
+			nvgTextAlign(args.vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+			nvgText(args.vg, plotX, mm2px(1.7f), mLinked ? "LINKED TO AUTOTUNER" : "STANDALONE", nullptr);
+
+			nvgFillColor(args.vg, hudCol);
+			nvgTextAlign(args.vg, NVG_ALIGN_RIGHT | NVG_ALIGN_TOP);
+			char pBuf[24];
+			std::snprintf(pBuf, sizeof(pBuf), "%d PARTIALS", mNumPartials);
+			nvgText(args.vg, plotX + plotW, mm2px(1.7f), pBuf, nullptr);
+
+			nvgTextAlign(args.vg, NVG_ALIGN_LEFT | NVG_ALIGN_BOTTOM);
+			nvgText(args.vg, plotX, h - mm2px(1.4f), "1/1", nullptr);
+
+			nvgTextAlign(args.vg, NVG_ALIGN_CENTER | NVG_ALIGN_BOTTOM);
+			const char* curveLbl = (mLatticeMode == XLimitMonzoVCO::LATTICE_SUBHARMONIC)
+				? "UNDERTONE DISSONANCE"
+				: (mLatticeMode == XLimitMonzoVCO::LATTICE_FULL ? "FULL MONZO DISSONANCE" : "OVERTONE DISSONANCE");
+			nvgText(args.vg, plotX + plotW * 0.5f, h - mm2px(1.4f), curveLbl, nullptr);
+
+			nvgTextAlign(args.vg, NVG_ALIGN_RIGHT | NVG_ALIGN_BOTTOM);
+			nvgText(args.vg, plotX + plotW, h - mm2px(1.4f), (mTenneyMetric == 2) ? "3/1" : "2/1", nullptr);
+		}
+	}
+};
+
+struct MonzoOledLiveDots : Widget {
+	const std::array<float, DISSONANCE_CURVE_POINTS>* mCurve = nullptr;
+	float mSpanOct = 1.f;
+	std::array<float, PORT_MAX_CHANNELS> mActiveIntervals{};
+	int mActiveIntervalCount = 0;
+
+	void draw(const DrawArgs& args) override {
+		if (!mCurve || mActiveIntervalCount <= 0)
+			return;
+		const float padX = mm2px(2.5f);
+		const float plotW = box.size.x - 2.f * padX;
+		const float curveTop = mm2px(19.2f);
+		const float curveBot = mm2px(36.8f);
+		const float curveH = curveBot - curveTop;
+
+		for (int c = 0; c < mActiveIntervalCount; c++) {
+			float iv = mActiveIntervals[c];
+			while (iv > mSpanOct) iv -= mSpanOct;
+			if (iv < 0.f || iv > mSpanOct)
+				continue;
+			const float norm = iv / mSpanOct;
+			const int idx = clamp(static_cast<int>(std::round(norm * (DISSONANCE_CURVE_POINTS - 1))), 0, DISSONANCE_CURVE_POINTS - 1);
+			const float mx = padX + norm * plotW;
+			const float my = curveBot - (*mCurve)[idx] * curveH;
+			nvgBeginPath(args.vg);
+			nvgCircle(args.vg, mx, my, mm2px(1.25f));
+			nvgFillColor(args.vg, nvgRGBA(255, 255, 255, 85));
+			nvgFill(args.vg);
+			nvgBeginPath(args.vg);
+			nvgCircle(args.vg, mx, my, mm2px(0.75f));
+			nvgFillColor(args.vg, nvgRGBA(255, 255, 255, 255));
+			nvgFill(args.vg);
+		}
+	}
+};
+
+struct MonzoOledDisplay : Widget {
+	XLimitMonzoVCO* mModule = nullptr;
+	FramebufferWidget* mBezelFb = nullptr;
+	MonzoOledBezel* mBezel = nullptr;
+	OledLightFramebuffer* mContentFb = nullptr;
+	MonzoOledContent* mContent = nullptr;
+	OledLightFramebuffer* mDotsFb = nullptr;
+	MonzoOledLiveDots* mDots = nullptr;
+
+	bool mInit = false;
+	bool mLastDark = true;
+	uint64_t mLastVersion = 0;
+	int mLastIvCount = -1;
+	std::array<float, PORT_MAX_CHANNELS> mLastIvs{};
+
+	MonzoOledDisplay() {
+		box.size = mm2px(Vec(63.64f, 42.0f));
+
+		mBezelFb = new FramebufferWidget;
+		mBezel = new MonzoOledBezel;
+		mBezelFb->box.size = box.size;
+		mBezel->box.size = box.size;
+		mBezelFb->addChild(mBezel);
+		addChild(mBezelFb);
+
+		mContentFb = new OledLightFramebuffer;
+		mContent = new MonzoOledContent;
+		mContentFb->box.size = box.size;
+		mContent->box.size = box.size;
+		mContentFb->addChild(mContent);
+		addChild(mContentFb);
+
+		mDotsFb = new OledLightFramebuffer;
+		mDots = new MonzoOledLiveDots;
+		mDots->mCurve = &mContent->mCurve;
+		mDotsFb->box.size = box.size;
+		mDots->box.size = box.size;
+		mDotsFb->addChild(mDots);
+		addChild(mDotsFb);
+	}
+
+	void setModule(XLimitMonzoVCO* mod) {
+		mModule = mod;
+		mInit = false;
+		mBezelFb->setDirty();
+		mContentFb->setDirty();
+		mDotsFb->setDirty();
+	}
+
+	void step() override {
+		const bool isDark = resolveModuleDark(mModule);
+		const bool themeChanged = !mInit || (isDark != mLastDark);
+		if (themeChanged) {
+			mBezel->mIsDark = isDark;
+			mBezelFb->setDirty();
+		}
+
+		bool curveDirty = themeChanged;
+		bool dotsDirty = themeChanged;
+		if (mModule) {
+			const uint64_t ver = mModule->mUiVersion.load(std::memory_order_acquire);
+			if (!mInit || ver != mLastVersion) {
+				std::lock_guard<std::mutex> lock(mModule->mUiMutex);
+				mContent->mRatios = mModule->mUiRatios;
+				mContent->mAmps = mModule->mUiAmps;
+				mContent->mNumPartials = mModule->mUiNumPartials;
+				mContent->mLinked = mModule->mUiLinked;
+				mContent->mTenneyMetric = mModule->mUiTenneyMetric;
+				mContent->mLatticeMode = mModule->mUiLatticeMode;
+				const float spanOct = (mContent->mTenneyMetric == 2) ? std::log2(3.f) : 1.f;
+				const float refF0 = (mContent->mLatticeMode == XLimitMonzoVCO::LATTICE_SUBHARMONIC) ? 523.2511f : 261.6256f;
+				computeDissonanceCurve(mContent->mRatios.data(), mContent->mAmps.data(),
+					mContent->mNumPartials, refF0, spanOct, mContent->mCurve);
+				mDots->mSpanOct = spanOct;
+				mLastVersion = ver;
+				curveDirty = true;
+				dotsDirty = true;
+			}
+
+			const int ivCount = mModule->mActiveIntervalCount.load(std::memory_order_acquire);
+			if (ivCount != mLastIvCount) dotsDirty = true;
+			for (int c = 0; c < ivCount; c++) {
+				const float iv = mModule->mActiveIntervals[c].load(std::memory_order_relaxed);
+				if (std::fabs(iv - mLastIvs[c]) > 0.002f) {
+					mLastIvs[c] = iv;
+					dotsDirty = true;
+				}
+				mDots->mActiveIntervals[c] = iv;
+			}
+			mDots->mActiveIntervalCount = ivCount;
+			mLastIvCount = ivCount;
+		}
+
+		if (curveDirty) {
+			mContent->mIsDark = isDark;
+			mContentFb->setDirty();
+		}
+		if (dotsDirty) {
+			mDotsFb->setDirty();
+		}
+		mLastDark = isDark;
+		mInit = true;
+		Widget::step();
+	}
+};
+
+// Dirty-cached 8-row inline OLED readouts (0 per-frame NanoVG redraw overhead when idle!)
+struct MonzoGenReadoutsBezel : Widget {
+	bool mIsDark = true;
+	void draw(const DrawArgs& args) override {
+		const float pillH = mm2px(6.0f);
+		for (int i = 0; i < XLimitMonzoVCO::NUM_GENS; i++) {
+			const float cy = mm2px(4.5f + i * 9.0f);
+			drawOledPillSlot(args.vg, mm2px(0.0f), cy - pillH * 0.5f, mm2px(16.8f), pillH, mIsDark);
+			drawOledPillSlot(args.vg, mm2px(27.0f), cy - pillH * 0.5f, mm2px(15.0f), pillH, mIsDark);
+		}
+	}
+};
+
+struct MonzoGenReadoutsText : Widget {
+	bool mIsDark = true;
+	bool mLinked = false;
+	std::array<int, 8> mH{{ 2, 3, 5, 7, 11, 13, 17, 19 }};
+	std::array<int, 8> mS{{ 1, 1, 1, 1, 1, 1, 1, 1 }};
+	std::array<int, 8> mLB{{ 0, 0, 0, 0, 0, 0, 0, 0 }};
+	std::array<int, 8> mUB{{ 4, 2, 1, 0, 0, 0, 0, 0 }};
+
+	void draw(const DrawArgs& args) override {
+		std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+		if (!font)
+			return;
+
+		const NVGcolor activeRatioCol = mLinked
+			? nvgRGBA(125, 250, 195, 242)
+			: (mIsDark ? nvgRGBA(242, 230, 255, 242) : nvgRGBA(232, 242, 255, 242));
+		const NVGcolor activeRangeCol = mLinked
+			? nvgRGBA(165, 255, 215, 238)
+			: (mIsDark ? nvgRGBA(212, 184, 255, 238) : nvgRGBA(190, 222, 255, 238));
+		const NVGcolor dimCol = mIsDark ? nvgRGBA(195, 165, 235, 82) : nvgRGBA(180, 198, 225, 82);
+
+		char buf[24];
+		for (int i = 0; i < XLimitMonzoVCO::NUM_GENS; i++) {
+			const float cy = mm2px(4.5f + i * 9.0f);
+			const bool active = (mLB[i] <= mUB[i]) && (mLB[i] != 0 || mUB[i] != 0);
+
+			int rLen = std::snprintf(buf, sizeof(buf), "%d/%d", mH[i], mS[i]);
+			float rSize = (rLen <= 5) ? 10.6f : (rLen <= 7 ? 9.2f : 7.8f);
+			drawOledCenteredText(args.vg, font->handle, mm2px(8.4f), cy, buf, rSize, active ? activeRatioCol : dimCol);
+
+			int bLen = std::snprintf(buf, sizeof(buf), "%d..%d", mLB[i], mUB[i]);
+			float bSize = (bLen <= 5) ? 10.2f : (bLen <= 6 ? 9.0f : 8.0f);
+			drawOledCenteredText(args.vg, font->handle, mm2px(34.5f), cy, buf, bSize, active ? activeRangeCol : dimCol);
+		}
+	}
+};
+
+struct MonzoGenReadouts : Widget {
+	XLimitMonzoVCO* mModule = nullptr;
+	FramebufferWidget* mBezelFb = nullptr;
+	MonzoGenReadoutsBezel* mBezel = nullptr;
+	OledLightFramebuffer* mTextFb = nullptr;
+	MonzoGenReadoutsText* mText = nullptr;
+
+	bool mInit = false;
+	bool mLastDark = true;
+	uint64_t mLastVersion = 0;
+
+	MonzoGenReadouts() {
+		box.size = mm2px(Vec(43.5f, 72.0f));
+
+		mBezelFb = new FramebufferWidget;
+		mBezel = new MonzoGenReadoutsBezel;
+		mBezelFb->box.size = box.size;
+		mBezel->box.size = box.size;
+		mBezelFb->addChild(mBezel);
+		addChild(mBezelFb);
+
+		mTextFb = new OledLightFramebuffer;
+		mText = new MonzoGenReadoutsText;
+		mTextFb->box.size = box.size;
+		mText->box.size = box.size;
+		mTextFb->addChild(mText);
+		addChild(mTextFb);
+	}
+
+	void setModule(XLimitMonzoVCO* mod) {
+		mModule = mod;
+		mInit = false;
+		mBezelFb->setDirty();
+		mTextFb->setDirty();
+	}
+
+	void step() override {
+		const bool isDark = resolveModuleDark(mModule);
+		const bool themeChanged = !mInit || (isDark != mLastDark);
+		if (themeChanged) {
+			mBezel->mIsDark = isDark;
+			mBezelFb->setDirty();
+		}
+
+		bool textDirty = themeChanged;
+		if (mModule) {
+			const uint64_t ver = mModule->mUiVersion.load(std::memory_order_acquire);
+			if (!mInit || ver != mLastVersion) {
+				std::lock_guard<std::mutex> lock(mModule->mUiMutex);
+				if (mText->mH != mModule->mUiDispH || mText->mS != mModule->mUiDispS
+					|| mText->mLB != mModule->mUiDispLB || mText->mUB != mModule->mUiDispUB
+					|| mText->mLinked != mModule->mUiLinked) {
+					mText->mH = mModule->mUiDispH;
+					mText->mS = mModule->mUiDispS;
+					mText->mLB = mModule->mUiDispLB;
+					mText->mUB = mModule->mUiDispUB;
+					mText->mLinked = mModule->mUiLinked;
+					textDirty = true;
+				}
+				mLastVersion = ver;
+			}
+		}
+
+		if (textDirty) {
+			mText->mIsDark = isDark;
+			mTextFb->setDirty();
+		}
+		mLastDark = isDark;
+		mInit = true;
+		Widget::step();
+	}
+};
+
+struct XLimitMonzoVCOWidget : ModuleWidget {
+	using Screw = VsScrew<XLimitMonzoVCO>;
+	using Port = VsPort<XLimitMonzoVCO>;
+	using LatticeDrop = OledDropdownParam<XLimitMonzoVCO>;
+
+	XLimitMonzoVCOWidget(XLimitMonzoVCO* module) {
+		setModule(module);
+		setPanel(new VsPanel<XLimitMonzoVCO>(module, pluginInstance,
+			"res/XLimitMonzoVCO.svg", "res/XLimitMonzoVCO-dark.svg"));
+
+		auto addScrew = [&](Vec pos) {
+			Screw* s = createWidget<Screw>(pos);
+			s->setModule(module);
+			addChild(s);
+		};
+		addScrew(Vec(RACK_GRID_WIDTH, 0));
+		addScrew(Vec(box.size.x - 2 * RACK_GRID_WIDTH, 0));
+		addScrew(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH));
+		addScrew(Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH));
+
+		// Left side: 8-row Monzo table aligned identically to X-Limit JI Autotuner (y = 26.0 + i * 9.0)
+		auto* readouts = createWidget<MonzoGenReadouts>(mm2px(Vec(26.3f, 21.5f)));
+		readouts->setModule(module);
+		addChild(readouts);
+
+		for (int i = 0; i < XLimitMonzoVCO::NUM_GENS; i++) {
+			const float y = 26.0f + i * 9.0f;
+			addParam(createParamCentered<Trimpot>(mm2px(Vec(13.5f, y)), module, XLimitMonzoVCO::H0_PARAM + i));
+			addParam(createParamCentered<Trimpot>(mm2px(Vec(21.8f, y)), module, XLimitMonzoVCO::S0_PARAM + i));
+			addParam(createParamCentered<Trimpot>(mm2px(Vec(48.8f, y)), module, XLimitMonzoVCO::D0_PARAM + i));
+		}
+
+		// Right side: Big OLED Display (63.64 x 42.0 mm)
+		auto* oled = createWidget<MonzoOledDisplay>(mm2px(Vec(74.0f, 21.5f)));
+		oled->setModule(module);
+		addChild(oled);
+
+		// Right side Row 1: Link Latch + Lattice Mode Dropdown
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<GreenLight>>>(
+			mm2px(Vec(79.0f, 69.5f)), module, XLimitMonzoVCO::LINK_PARAM, XLimitMonzoVCO::LINK_LIGHT));
+
+		static const char* latShort[3] = { "OVERTONE", "SUBHARMONIC", "FULL LATTICE" };
+		static const char* latMenu[3] = {
+			"Overtone lattice (e >= 0, default)",
+			"Subharmonic / undertone lattice (e <= 0)",
+			"Full lattice (signed e, experimental)"
+		};
+		LatticeDrop* latDrop = createParamCentered<LatticeDrop>(
+			mm2px(Vec(112.1f, 69.5f)), module, XLimitMonzoVCO::LATTICE_PARAM);
+		latDrop->configure(Vec(50.8f, 6.2f), XLimitMonzoVCO::LATTICE_PARAM, 3,
+			XLimitMonzoVCO::LATTICE_OVERTONE, "Lattice mode", latShort, latMenu);
+		addParam(latDrop);
+
+		// Right side Row 2: 4 Tone/Lattice Trimpots
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(81.5f, 85.0f)), module, XLimitMonzoVCO::PARTIALS_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(97.5f, 85.0f)), module, XLimitMonzoVCO::SPREAD_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(113.5f, 85.0f)), module, XLimitMonzoVCO::TILT_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(129.5f, 85.0f)), module, XLimitMonzoVCO::TENNEY_BIAS_PARAM));
+
+		// Bottom row: In box (left), Pitch & Fine (middle), Out box (right-center), V's World Logo (bottom-right)
+		addInput(createInputCentered<Port>(mm2px(Vec(12.2f, 111.5f)), module, XLimitMonzoVCO::VOCT_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(26.3f, 111.5f)), module, XLimitMonzoVCO::TILT_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(40.4f, 111.5f)), module, XLimitMonzoVCO::SPREAD_CV_INPUT));
+
+		addParam(createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(56.5f, 108.5f)), module, XLimitMonzoVCO::PITCH_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(68.0f, 108.5f)), module, XLimitMonzoVCO::FINE_PARAM));
+
+		addOutput(createOutputCentered<Port>(mm2px(Vec(84.5f, 111.5f)), module, XLimitMonzoVCO::POLY_OUTPUT));
+		addOutput(createOutputCentered<Port>(mm2px(Vec(96.5f, 111.5f)), module, XLimitMonzoVCO::MIX_OUTPUT));
+	}
+
+	void appendContextMenu(Menu* menu) override {
+		auto* module = getModule<XLimitMonzoVCO>();
+		if (!module)
+			return;
+
+		menu->addChild(new MenuSeparator);
+		menu->addChild(createIndexPtrSubmenuItem("Panel theme",
+			{"Follow Rack (default)", "Dark", "Light"},
+			&module->mPanelTheme
+		));
+	}
+};
+
+} // namespace
+
+Model* modelXLimitMonzoVCO = createModel<XLimitMonzoVCO, XLimitMonzoVCOWidget>("XLimitMonzoVCO");

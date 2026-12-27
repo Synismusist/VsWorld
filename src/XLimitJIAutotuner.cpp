@@ -1,4 +1,5 @@
 #include "plugin.hpp"
+#include "VsWorldExpander.hpp"
 
 #include <algorithm>
 #include <array>
@@ -86,6 +87,7 @@ struct XLimitJIAutotuner : Module {
 	enum InputId {
 		VIN_INPUT,
 		ROOT_INPUT,
+		GATE_INPUT,
 		INPUTS_LEN
 	};
 	enum OutputId {
@@ -221,8 +223,18 @@ struct XLimitJIAutotuner : Module {
 	double mCachedModeParam = -1.0;
 	float mCachedRoot = 0.f;
 	int mCachedChannels = -1;
+	uint16_t mCachedActiveMask = 0;
+	bool mCachedGateConnected = false;
+	std::array<bool, PORT_MAX_CHANNELS> mChannelValid{};
 	std::array<float, PORT_MAX_CHANNELS> mCachedVin{};
 	std::array<float, PORT_MAX_CHANNELS> mCachedVout{};
+	std::array<float, PORT_MAX_CHANNELS> mCachedHarmonic{};
+
+	// Double-buffered expander messages (pull model for adjacent X-Limit Monzo VCO on either side)
+	vsworld::AutotunerExpanderMessage mLeftExpanderMsg[2]{};
+	vsworld::AutotunerExpanderMessage mRightExpanderMsg[2]{};
+	uint64_t mLastPublishedExpanderVersion = 0;
+	float mLastPublishedExpanderRoot = -999.f;
 
 	XLimitJIAutotuner() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -265,11 +277,42 @@ struct XLimitJIAutotuner : Module {
 
 		configInput(VIN_INPUT, "V/Oct");
 		configInput(ROOT_INPUT, "Root V/Oct");
+		configInput(GATE_INPUT, "Polyphonic Gate (optional — restricts chord solving & display to held voices)");
 		configOutput(VOUT_OUTPUT, "V/Oct");
 
 		configBypass(VIN_INPUT, VOUT_OUTPUT);
 
+		leftExpander.producerMessage = &mLeftExpanderMsg[0];
+		leftExpander.consumerMessage = &mLeftExpanderMsg[1];
+		rightExpander.producerMessage = &mRightExpanderMsg[0];
+		rightExpander.consumerMessage = &mRightExpanderMsg[1];
+
 		mParamDivider.setDivision(PARAM_CHECK_DIV);
+	}
+
+	void publishExpanderMessage(float rootF) {
+		const uint64_t ver = mScaleVersion.load(std::memory_order_relaxed);
+		if (ver == mLastPublishedExpanderVersion && rootF == mLastPublishedExpanderRoot) {
+			return;
+		}
+		auto fillMsg = [&](vsworld::AutotunerExpanderMessage* msg) {
+			msg->valid = true;
+			msg->scaleVersion = ver;
+			msg->tenneyMetric = getTenneyMetric();
+			msg->rootVoltage = rootF;
+			for (int i = 0; i < NUM_GENERATORS; i++) {
+				msg->h[i] = static_cast<int>(mCurrParams[i]);
+				msg->s[i] = static_cast<int>(mCurrParams[8 + i]);
+				msg->lb[i] = static_cast<int>(mCurrParams[16 + i]);
+				msg->ub[i] = static_cast<int>(mCurrParams[24 + i]);
+			}
+		};
+		fillMsg(static_cast<vsworld::AutotunerExpanderMessage*>(leftExpander.producerMessage));
+		leftExpander.requestMessageFlip();
+		fillMsg(static_cast<vsworld::AutotunerExpanderMessage*>(rightExpander.producerMessage));
+		rightExpander.requestMessageFlip();
+		mLastPublishedExpanderVersion = ver;
+		mLastPublishedExpanderRoot = rootF;
 	}
 
 	void onReset(const ResetEvent& e) override {
@@ -277,6 +320,9 @@ struct XLimitJIAutotuner : Module {
 		mForceParamCheck.store(true, std::memory_order_release);
 		mOutOfMemory = false;
 		mCachedMode = -1;
+		mCachedActiveMask = 0;
+		mCachedGateConnected = false;
+		mChannelValid.fill(false);
 	}
 
 	json_t* dataToJson() override {
@@ -1233,6 +1279,7 @@ struct XLimitJIAutotuner : Module {
 		outputs[VOUT_OUTPUT].setChannels(channels);
 
 		const float rootF = inputs[ROOT_INPUT].getVoltage();
+		publishExpanderMessage(rootF);
 		const double baseVoltage = static_cast<double>(rootF);
 		const uint64_t scaleVersion = mScaleVersion.load(std::memory_order_relaxed);
 		const ProcessMode mode = mActiveMode;
@@ -1247,46 +1294,92 @@ struct XLimitJIAutotuner : Module {
 			|| (modeParam != mCachedModeParam)
 			|| (rootF != mCachedRoot);
 
+		// Optional polyphonic Gate input: when connected, only held voices (gate >= 0.5V)
+		// participate in pairwise Tenney chord solving and the Tuning Circle display.
+		// Released voices hold their last quantized voltage for smooth ADSR release tails.
+		const bool gateConnected = inputs[GATE_INPUT].isConnected();
+		uint16_t activeMask = 0;
+		std::array<int, PORT_MAX_CHANNELS> activeIdx{};
+		int activeCount = 0;
+		for (int c = 0; c < channels; c++) {
+			const bool active = !gateConnected || (inputs[GATE_INPUT].getPolyVoltage(c) >= 0.5f);
+			if (active) {
+				activeMask |= static_cast<uint16_t>(1u << c);
+				activeIdx[activeCount++] = c;
+			}
+		}
+
+		const bool maskChanged = (gateConnected != mCachedGateConnected)
+			|| (activeMask != mCachedActiveMask)
+			|| (channels != mCachedChannels);
+
 		if (chordMode != CHORD_OFF) {
-			bool anyChanged = globalDirty || (channels != mCachedChannels);
+			bool anyActiveChanged = globalDirty || maskChanged;
 			std::array<float, PORT_MAX_CHANNELS> vins{};
 			for (int c = 0; c < channels; c++) {
 				vins[c] = inputs[VIN_INPUT].getPolyVoltage(c);
-				if (!anyChanged && vins[c] != mCachedVin[c]) {
-					anyChanged = true;
+				const bool active = ((activeMask >> c) & 1u) != 0;
+				if (!active && !mChannelValid[c]) {
+					// Initialize unseen inactive channel once so it never outputs stale 0V
+					const double h = findClosestGuess(static_cast<double>(vins[c]) - baseVoltage, mGuessBoundsOct);
+					mCachedVin[c] = vins[c];
+					mCachedHarmonic[c] = static_cast<float>(h);
+					mCachedVout[c] = static_cast<float>(clampD(baseVoltage + h, -10.0, 10.0));
+					mChannelValid[c] = true;
+				}
+				if (active && (!mChannelValid[c] || vins[c] != mCachedVin[c])) {
+					anyActiveChanged = true;
 				}
 			}
 
-			if (!anyChanged) {
+			if (!anyActiveChanged) {
 				for (int c = 0; c < channels; c++) {
 					outputs[VOUT_OUTPUT].setVoltage(mCachedVout[c], c);
 				}
 				return;
 			}
 
-			std::array<double, PORT_MAX_CHANNELS> targets{};
-			std::array<double, PORT_MAX_CHANNELS> harmonics{};
-			for (int c = 0; c < channels; c++) {
-				targets[c] = static_cast<double>(vins[c]) - baseVoltage;
-			}
-			solveChordGuess(channels, targets.data(), mGuessBoundsOct, chordMode == CHORD_WITH_ROOT, harmonics.data());
+			if (activeCount >= 2) {
+				std::array<double, PORT_MAX_CHANNELS> activeTargets{};
+				std::array<double, PORT_MAX_CHANNELS> activeHarmonics{};
+				for (int i = 0; i < activeCount; i++) {
+					activeTargets[i] = static_cast<double>(vins[activeIdx[i]]) - baseVoltage;
+				}
+				solveChordGuess(activeCount, activeTargets.data(), mGuessBoundsOct, chordMode == CHORD_WITH_ROOT, activeHarmonics.data());
 
-			for (int c = 0; c < channels; c++) {
-				const float voutF = static_cast<float>(clampD(baseVoltage + harmonics[c], -10.0, 10.0));
+				for (int i = 0; i < activeCount; i++) {
+					const int c = activeIdx[i];
+					const float voutF = static_cast<float>(clampD(baseVoltage + activeHarmonics[i], -10.0, 10.0));
+					mCachedVin[c] = vins[c];
+					mCachedVout[c] = voutF;
+					mCachedHarmonic[c] = static_cast<float>(activeHarmonics[i]);
+					mChannelValid[c] = true;
+					mAnglesUsed[i].store(mCachedHarmonic[c], std::memory_order_relaxed);
+				}
+			}
+			else if (activeCount == 1) {
+				const int c = activeIdx[0];
+				const double h = findClosestGuess(static_cast<double>(vins[c]) - baseVoltage, mGuessBoundsOct);
+				const float voutF = static_cast<float>(clampD(baseVoltage + h, -10.0, 10.0));
 				mCachedVin[c] = vins[c];
 				mCachedVout[c] = voutF;
-				mAnglesUsed[c].store(static_cast<float>(harmonics[c]), std::memory_order_relaxed);
-				outputs[VOUT_OUTPUT].setVoltage(voutF, c);
+				mCachedHarmonic[c] = static_cast<float>(h);
+				mChannelValid[c] = true;
+				mAnglesUsed[0].store(mCachedHarmonic[c], std::memory_order_relaxed);
 			}
-			if (channels != mCachedChannels) {
-				mAnglesUsedCount.store(channels, std::memory_order_release);
+
+			for (int c = 0; c < channels; c++) {
+				outputs[VOUT_OUTPUT].setVoltage(mCachedVout[c], c);
 			}
+			mAnglesUsedCount.store(activeCount, std::memory_order_release);
 
 			mCachedScaleVersion = scaleVersion;
 			mCachedMode = modeKey;
 			mCachedModeParam = modeParam;
 			mCachedRoot = rootF;
 			mCachedChannels = channels;
+			mCachedActiveMask = activeMask;
+			mCachedGateConnected = gateConnected;
 			return;
 		}
 
@@ -1294,7 +1387,14 @@ struct XLimitJIAutotuner : Module {
 
 		for (int c = 0; c < channels; c++) {
 			const float vinF = inputs[VIN_INPUT].getPolyVoltage(c);
-			if (!globalDirty && c < mCachedChannels && vinF == mCachedVin[c]) {
+			const bool active = ((activeMask >> c) & 1u) != 0;
+
+			if (!active && mChannelValid[c]) {
+				// Hold last quantized pitch while gate is low (clean ADSR release tail)
+				outputs[VOUT_OUTPUT].setVoltage(mCachedVout[c], c);
+				continue;
+			}
+			if (!globalDirty && c < mCachedChannels && mChannelValid[c] && vinF == mCachedVin[c]) {
 				outputs[VOUT_OUTPUT].setVoltage(mCachedVout[c], c);
 				continue;
 			}
@@ -1327,19 +1427,23 @@ struct XLimitJIAutotuner : Module {
 			const float voutF = static_cast<float>(vout);
 			mCachedVin[c] = vinF;
 			mCachedVout[c] = voutF;
-			mAnglesUsed[c].store(static_cast<float>(harmonicVoltage), std::memory_order_relaxed);
+			mCachedHarmonic[c] = static_cast<float>(harmonicVoltage);
+			mChannelValid[c] = true;
 			outputs[VOUT_OUTPUT].setVoltage(voutF, c);
 		}
 
-		if (channels != mCachedChannels) {
-			mAnglesUsedCount.store(channels, std::memory_order_release);
+		for (int i = 0; i < activeCount; i++) {
+			mAnglesUsed[i].store(mCachedHarmonic[activeIdx[i]], std::memory_order_relaxed);
 		}
+		mAnglesUsedCount.store(activeCount, std::memory_order_release);
 
 		mCachedScaleVersion = scaleVersion;
 		mCachedMode = modeKey;
 		mCachedModeParam = modeParam;
 		mCachedRoot = rootF;
 		mCachedChannels = channels;
+		mCachedActiveMask = activeMask;
+		mCachedGateConnected = gateConnected;
 	}
 };
 
@@ -2404,7 +2508,7 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		rowReadouts->setModule(module);
 		addChild(rowReadouts);
 
-		ModeReadoutsDisplay* modeReadouts = createWidget<ModeReadoutsDisplay>(mm2px(Vec(56.0f, 100.5f)));
+		ModeReadoutsDisplay* modeReadouts = createWidget<ModeReadoutsDisplay>(mm2px(Vec(64.0f, 100.5f)));
 		modeReadouts->setModule(module);
 		addChild(modeReadouts);
 
@@ -2417,10 +2521,11 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 			addChild(createLightCentered<MediumLight<RedLight>>(mm2px(Vec(89.2f, y)), module, XLimitJIAutotuner::BOUNDS0_LIGHT + i));
 		}
 
-		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(13.5f, 111.5f)), module, XLimitJIAutotuner::VIN_INPUT));
-		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(30.5f, 111.5f)), module, XLimitJIAutotuner::ROOT_INPUT));
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(11.8f, 111.5f)), module, XLimitJIAutotuner::VIN_INPUT));
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(26.0f, 111.5f)), module, XLimitJIAutotuner::GATE_INPUT));
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(40.2f, 111.5f)), module, XLimitJIAutotuner::ROOT_INPUT));
 
-		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(105.2f, 111.5f)), module, XLimitJIAutotuner::VOUT_OUTPUT));
+		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(113.2f, 111.5f)), module, XLimitJIAutotuner::VOUT_OUTPUT));
 
 		addChild(createLightCentered<MediumLight<RedLight>>(mm2px(Vec(89.2f, 14.5f)), module, XLimitJIAutotuner::MONZO_LIGHT));
 
@@ -2429,12 +2534,12 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		myWidget->setModule(module);
 		addChild(myWidget);
 
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(43.2f, 117.2f)), module, XLimitJIAutotuner::REMAP_PARAM, XLimitJIAutotuner::REMAP_LIGHT));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(51.8f, 117.2f)), module, XLimitJIAutotuner::REMAPKEYS_PARAM));
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(51.2f, 117.2f)), module, XLimitJIAutotuner::REMAP_PARAM, XLimitJIAutotuner::REMAP_LIGHT));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(59.8f, 117.2f)), module, XLimitJIAutotuner::REMAPKEYS_PARAM));
 
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(43.2f, 104.5f)), module, XLimitJIAutotuner::GUESS_PARAM, XLimitJIAutotuner::GUESS_LIGHT));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(51.8f, 104.5f)), module, XLimitJIAutotuner::GUESSBOUND_PARAM));
-		addParam(createParamCentered<ChordModeDropdown>(mm2px(Vec(69.2f + 24.3f * 0.5f, 104.5f)), module, XLimitJIAutotuner::EUCLID_PARAM));
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(51.2f, 104.5f)), module, XLimitJIAutotuner::GUESS_PARAM, XLimitJIAutotuner::GUESS_LIGHT));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(59.8f, 104.5f)), module, XLimitJIAutotuner::GUESSBOUND_PARAM));
+		addParam(createParamCentered<ChordModeDropdown>(mm2px(Vec(77.2f + 24.3f * 0.5f, 104.5f)), module, XLimitJIAutotuner::EUCLID_PARAM));
 
 		addParam(createLightParamCentered<VCVLightLatch<SmallSimpleLight<WhiteLight>>>(mm2px(Vec(163.8f, 25.9f)), module, XLimitJIAutotuner::SPACE_PARAM, XLimitJIAutotuner::SPACE_LIGHT));
 		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(132.2f, 57.5f)), module, XLimitJIAutotuner::IMAGE_PARAM, XLimitJIAutotuner::IMAGE_LIGHT));
