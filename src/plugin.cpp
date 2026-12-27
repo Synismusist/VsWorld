@@ -6,7 +6,7 @@
 Plugin* pluginInstance;
 
 namespace {
-std::atomic<int> gPanelTheme{0};
+std::atomic<int> gPanelTheme{1}; // 0 = Follow Rack, 1 = Dark (default), 2 = Light
 }
 
 int getGlobalPanelTheme() {

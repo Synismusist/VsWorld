@@ -85,9 +85,9 @@ Presets are organized into 8 categories under *Preset → Factory presets*:
 Right-click the module to configure:
 
 - **Panel theme (global)** *(applies to all V's World modules and persists in `VsWorld.json`)*:
-  - **Follow Rack (default)** — follows VCV Rack's *View → Use dark panels if available* setting
-  - **Dark**
+  - **Dark (default)**
   - **Light**
+  - **Follow Rack** — follows VCV Rack's *View → Use dark panels if available* setting
 - **Monzo table limit** *(shows live table size & RAM usage)*:
   - **1,000,000 (`1e6`, max ~24 MB RAM, default)**
   - **10,000,000 (`1e7`, max ~240 MB RAM)**
@@ -117,32 +117,25 @@ Think of each of the 8 rows as **one musical interval** (`a/b`) and **how many s
 | **7-Limit Lattice** | `2/1: -30..30`, `3/1: -2..2`, `5/1: -1..1`, `7/1: -1..1` | Adds pure `7/4` harmonic sevenths & `7/6` subminor thirds |
 | **Bohlen-Pierce (3:1 Tritave)** | `2/1: 0..0`, `3/1: -15..15`, `5/1: -2..2`, `7/1: -1..1` | Non-octave scale repeating at `3:1` (set **Tenney** to `TRITAVE 3:1`) |
 
-#### Going Deeper: Limited Octaves, Comma Spirals & Subharmonics
+#### Going Deeper: Why Row 0 Matters (Comma Spirals & Subharmonics)
 
-When you **restrict** Row 0 (`2/1`) instead of leaving it wide at `-30..30`, octaves stop repeating identically — opening up spiral and microtonal lattices:
+Every positive step of `3/1` multiplies the frequency by `3` — so 12 steps (`3^12 = 531,441`) shoots ~19 octaves up! That is why Row 0 (`2/1`) needs **negative** exponents (`÷2` up to 19 times) just to bring those notes back down into your playable octave.
 
-1. **Pure upward fifths without upper octaves (`2/1: -18..0`, `3/1: 0..12`):**  
-   Stacking 12 pure fifths (`3^12`) lands slightly sharper than 7 octaves (`2^19`) — the **Pythagorean comma** (~23.5 cents), visible as the tiny split next to the root line:
+This gives you three simple tricks:
+
+1. **Non-repeating octaves (Spiral tuning):**  
+   If you set `2/1` to **`-18..0`** and `3/1` to **`0..12`**, the module can fold the 12 fifths *down* into one octave (`-18`), **but cannot multiply the root up by `2`** (`x_max = 0`). So instead of a pure upper octave, the 12th fifth lands **23.5 cents sharp** (the *Pythagorean comma* — the tiny gap next to the top line). Raise `2/1` to **`-18..2`** and pure upper octaves (`×2`, `×4`) reappear:
 
    ![Pythagorean tuning circle](docs/pythagorean_1_basic.png)
-
-2. **Restoring pure upper octaves (`2/1: -18..2`, `3/1: 0..12`):**  
-   Allowing positive powers of `2` brings exact `2:1` octaves back alongside the fifth stack:
-
    ![Octave-repeating Pythagorean tuning circle](docs/pythagorean_2_octave.png)
 
-3. **Shifting the comma across octaves (`2/1: -19..-1`, `3/1: 0..13`):**  
-   Shifting the `2/1` bounds moves where the comma lands in register:
-
-   ![Shifted Pythagorean tuning circle](docs/pythagorean_3_shifted.png)
-
-4. **Subharmonic mirror (`2/1: 0..20`, `3/1: -12..0` — or swap `a_n`/`b_n` to `1/3` with `0..12`):**  
-   Negating the bounds (or swapping `a/b → b/a`) flips any tuning upside down into its **subharmonic / utonal** dual:
+2. **Subharmonic mirror (flipping a scale upside down):**  
+   Flip the signs of the bounds — `2/1: 0..20`, `3/1: -12..0` (or simply set `a/b = 1/3` with `0..12`) — to stack **downward** fifths instead of upward ones. Every interval mirrors upside down:
 
    ![Subharmonic Pythagorean tuning circle](docs/pythagorean_4_subharmonic.png)
 
-5. **Unified lattice (`2/1: -20..20`, `3/1: -12..12`):**  
-   Combining negative and positive bounds merges both harmonic and subharmonic sides into one symmetric tuning:
+3. **Symmetric lattice (both directions combined):**  
+   Use matching negative and positive bounds (`2/1: -20..20`, `3/1: -12..12`) to combine upward and downward fifths into one balanced, octave-repeating tuning:
 
    ![Unified Pythagorean tuning circle](docs/pythagorean_5_unified.png)
 

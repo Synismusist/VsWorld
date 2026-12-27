@@ -850,8 +850,8 @@ inline bool resolveModuleDark(const TModule*) {
 
 inline void appendGlobalPanelThemeMenu(Menu* menu) {
 	static const char* labels[3] = {
-		"Follow Rack (default)",
-		"Dark",
+		"Follow Rack",
+		"Dark (default)",
 		"Light"
 	};
 	int cur = getGlobalPanelTheme();
