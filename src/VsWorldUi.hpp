@@ -13,14 +13,14 @@ using namespace rack;
 
 // ---------------------------------------------------------------------------
 // Seamless 3D Cylindrical Simplex fBm Nebula + Stardust Backdrop (cached once)
-// Autotuner (slot 0: x in [0, 172.72]) and Monzo VCO (slot 1: x in [172.72, 314.96])
+// Autotuner (slot 0: x in [0, 172.72]) and Monzo VCO (slot 1: x in [172.72, 345.44])
 // share one continuous 360-degree cylinder so both Autotuner|Monzo and Monzo|Autotuner
 // transition seamlessly across module borders with zero repetition or x-symmetry.
 // ---------------------------------------------------------------------------
 namespace cosmic {
 
 static constexpr float AUTOTUNER_W_MM = 172.72f;
-static constexpr float MONZO_W_MM = 142.24f;
+static constexpr float MONZO_W_MM = 172.72f;
 static constexpr float TOTAL_W_MM = AUTOTUNER_W_MM + MONZO_W_MM;
 static constexpr float PANEL_H_MM = 128.5f;
 
@@ -366,21 +366,20 @@ inline const std::vector<TwinkleStar>& getTwinkleStars(int slot) {
 		{160.0f,121.0f, 172.72f,128.5f }  // bottom-right screw
 	};
 	static const MmBox monzoAvoid[] = {
-		{  3.8f, 10.5f, 138.4f, 18.2f }, // headers
+		{  3.8f, 10.5f, 169.0f, 18.2f }, // headers
 		{  3.8f, 20.8f,  70.8f, 94.2f }, // 8-row table
-		{ 73.2f, 20.8f, 138.4f, 65.2f }, // Spectrum OLED
-		{ 73.5f, 65.0f, 138.2f, 78.2f }, // Link + Lattice dropdown
-		{ 75.0f, 80.0f, 136.5f, 95.0f }, // Partials / Spread / Tilt / Tenney knobs & labels
-		{  3.8f, 99.2f,  48.8f, 123.2f }, // In box
-		{ 50.5f,102.5f,  73.5f, 119.5f }, // Pitch & Fine knobs & labels
-		{ 76.4f, 99.2f, 104.6f, 123.2f }, // Out box
-		{ 46.0f,  2.5f,  96.5f,  9.5f }, // Title
+		{ 73.2f, 20.8f, 169.0f, 56.5f }, // Wide Spectrum OLED
+		{ 73.5f, 57.0f, 168.5f, 69.0f }, // Link + Lattice dropdown + De-Rough
+		{ 74.5f, 71.0f, 168.0f, 98.5f }, // Pitch / Fine / FM + 4x2 Spectrum knobs & attenuverters
+		{  3.8f, 99.2f, 105.0f, 123.2f }, // 9-jack In box
+		{106.8f, 99.2f, 135.0f, 123.2f }, // Out box
+		{ 60.0f,  2.5f, 113.0f,  9.5f }, // Title
 		{  5.0f, 94.0f,  65.0f,  99.2f }, // column labels
-		{107.0f,107.5f, 137.0f, 115.5f }, // V's World + icon
+		{137.0f,107.5f, 167.0f, 115.5f }, // V's World + icon
 		{  0.0f,  0.0f,  13.0f,  13.0f }, // top-left stripes & screw
-		{130.0f,  0.0f, 142.24f,  8.0f }, // top-right screw
+		{160.0f,  0.0f, 172.72f,  8.0f }, // top-right screw
 		{  0.0f,121.0f,  12.0f, 128.5f }, // bottom-left screw
-		{130.0f,121.0f, 142.24f,128.5f }  // bottom-right screw
+		{160.0f,121.0f, 172.72f,128.5f }  // bottom-right screw
 	};
 
 	static const uint8_t palette[6][3] = {

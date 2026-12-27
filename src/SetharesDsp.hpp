@@ -8,7 +8,7 @@
 
 namespace vsworld {
 
-static constexpr int MAX_PARTIALS = 24;
+static constexpr int MAX_PARTIALS = 128;
 static constexpr int DISSONANCE_CURVE_POINTS = 144;
 static constexpr int SINE_LUT_SIZE = 2048;
 static constexpr int SINE_LUT_MASK = SINE_LUT_SIZE - 1;
@@ -36,6 +36,49 @@ inline const SineLut& getSineLut() {
 	return lut;
 }
 
+// Precomputed Plomp-Levelt roughness kernel: 5.53 * (exp(-3.5*x) - exp(-5.75*x)) on [0, 3.6].
+// Eliminates expensive std::exp() calls from polyphonic De-Rough and dissonance curve evaluation.
+struct PlompLeveltLut {
+	static constexpr int SIZE = 256;
+	static constexpr float MAX_X = 3.6f;
+	static constexpr float INV_STEP = static_cast<float>(SIZE) / MAX_X;
+	std::array<float, SIZE + 2> table{};
+
+	PlompLeveltLut() {
+		for (int i = 0; i <= SIZE; i++) {
+			const float x = (static_cast<float>(i) / static_cast<float>(SIZE)) * MAX_X;
+			const float d = std::exp(-3.5f * x) - std::exp(-5.75f * x);
+			table[i] = (d > 0.f) ? (d * 5.53f) : 0.f;
+		}
+		table[SIZE + 1] = 0.f;
+	}
+
+	inline float lookup(float x) const {
+		if (x <= 0.f || x >= MAX_X) {
+			return 0.f;
+		}
+		const float pos = x * INV_STEP;
+		const int idx = static_cast<int>(pos);
+		const float frac = pos - static_cast<float>(idx);
+		return table[idx] + frac * (table[idx + 1] - table[idx]);
+	}
+};
+
+inline const PlompLeveltLut& getPlompLeveltLut() {
+	static const PlompLeveltLut lut;
+	return lut;
+}
+
+// Fast unit-amplitude Plomp-Levelt kernel for a sorted pair (fMin <= fMax).
+inline float plompLeveltUnitOrdered(float fMin, float fMax, const PlompLeveltLut& plLut) {
+	const float df = fMax - fMin;
+	if (df < 1e-4f || fMin < 1.f) {
+		return 0.f;
+	}
+	const float x = (0.24f * df) / (0.021f * fMin + 19.f);
+	return plLut.lookup(x);
+}
+
 // Classic Sethares (1993) Plomp-Levelt sensory roughness between two partials.
 // Peak roughness for two unit-amplitude partials is normalized to ~1.0.
 inline float plompLeveltPair(float f1, float f2, float a1, float a2) {
@@ -44,13 +87,8 @@ inline float plompLeveltPair(float f1, float f2, float a1, float a2) {
 	if (df < 1e-4f || fmin < 1.f) {
 		return 0.f;
 	}
-	const float s = 0.24f / (0.021f * fmin + 19.f);
-	const float x = s * df;
-	if (x > 3.6f) {
-		return 0.f;
-	}
-	const float d = std::exp(-3.5f * x) - std::exp(-5.75f * x);
-	return (d > 0.f) ? (a1 * a2 * d * 5.53f) : 0.f;
+	const float x = (0.24f * df) / (0.021f * fmin + 19.f);
+	return a1 * a2 * getPlompLeveltLut().lookup(x);
 }
 
 // Compute self-roughness of a single tone spectrum at fundamental f0.
