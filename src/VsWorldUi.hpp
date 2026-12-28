@@ -22,7 +22,8 @@ namespace cosmic {
 
 static constexpr float AUTOTUNER_W_MM = 172.72f;
 static constexpr float MONZO_W_MM = 172.72f;
-static constexpr float CHORD_W_MM = 172.72f;
+static constexpr float CHORD_W_MM = 233.68f; // 46 HP: 34 HP Graph + 12 HP Generative Control Center
+static constexpr float BLANK_W_MM = 243.84f; // 48 HP seamless repeating cosmic starfield for Blank Panel
 static constexpr float TOTAL_W_MM = AUTOTUNER_W_MM + MONZO_W_MM + CHORD_W_MM;
 static constexpr float PANEL_H_MM = 128.5f;
 
@@ -170,18 +171,20 @@ inline void getAvoidBoxes(int slot, const MmBox*& outBoxes, int& outCount) {
 		{160.0f,121.0f, 172.72f,128.5f }  // bottom-right screw
 	};
 	static const MmBox chordAvoid[] = {
-		{  4.2f, 10.8f, 168.5f,  17.9f }, // header
+		{  4.2f, 10.8f, 168.5f,  17.9f }, // Graph header
+		{171.0f, 10.8f, 229.5f,  17.9f }, // Generative header
 		{  4.2f, 21.1f, 168.5f,  93.9f }, // 72 mm panoramic Graph OLED
+		{171.0f, 21.1f, 229.5f,  94.8f }, // Generative Control Center (Seed, Sliders, CV jacks)
 		{  4.2f, 99.6f,  48.4f, 122.9f }, // In box
-		{ 49.8f, 99.6f, 106.2f, 124.0f }, // Step/Len + Root/Chord + Tuning/Quantizer
-		{107.2f, 99.6f, 134.6f, 122.9f }, // Out box
-		{ 56.0f,  2.5f, 118.0f,   9.5f }, // Title
-		{137.0f,107.8f, 167.2f, 115.4f }, // V's World + icon
+		{ 49.8f, 99.6f, 138.0f, 124.0f }, // Step/Len + Root/Chord + Tuning/Quant + Dir/Stage
+		{140.4f, 99.6f, 197.0f, 122.9f }, // 4-jack Out box
+		{ 86.0f,  2.5f, 148.0f,   9.5f }, // Title (centered on 46 HP)
+		{199.0f,107.8f, 228.5f, 115.4f }, // V's World + icon
 		{  0.0f,  0.0f,  13.5f,  12.5f }, // top-left stripe & screw
 		{  0.0f, 49.5f,   4.8f,  88.5f }, // 3 lower-left stripes
-		{160.0f,  0.0f, 172.72f,  7.5f }, // top-right screw
+		{221.0f,  0.0f, 233.68f,  7.5f }, // top-right screw
 		{  0.0f,121.0f,  12.0f, 128.5f }, // bottom-left screw
-		{160.0f,121.0f, 172.72f,128.5f }  // bottom-right screw
+		{221.0f,121.0f, 233.68f,128.5f }  // bottom-right screw
 	};
 
 	if (slot == 0) {
@@ -190,9 +193,12 @@ inline void getAvoidBoxes(int slot, const MmBox*& outBoxes, int& outCount) {
 	} else if (slot == 1) {
 		outBoxes = monzoAvoid;
 		outCount = static_cast<int>(sizeof(monzoAvoid) / sizeof(monzoAvoid[0]));
-	} else {
+	} else if (slot == 2) {
 		outBoxes = chordAvoid;
 		outCount = static_cast<int>(sizeof(chordAvoid) / sizeof(chordAvoid[0]));
+	} else {
+		outBoxes = nullptr;
+		outCount = 0;
 	}
 }
 
@@ -217,10 +223,11 @@ inline void getNebulaAvoidBoxes(int slot, const MmBox*& outBoxes, int& outCount)
 		{  0.0f, 49.8f,   4.7f,  88.2f }  // 3 lower-left stripes
 	};
 	static const MmBox chordNeb[] = {
-		{  4.4f, 11.0f, 168.3f,  17.7f }, // header
+		{  4.4f, 11.0f, 168.3f,  17.7f }, // Graph header
+		{171.3f, 11.0f, 229.3f,  17.7f }, // Generative header
 		{  4.4f, 21.3f, 168.3f,  93.7f }, // 72 mm panoramic Graph OLED
 		{  4.4f, 99.8f,  48.2f, 122.7f }, // In box
-		{107.4f, 99.8f, 134.4f, 122.7f }, // Out box
+		{140.8f, 99.8f, 196.6f, 122.7f }, // 4-jack Out box
 		{  0.0f,  0.0f,  13.2f,  12.2f }, // top-left stripe & screw
 		{  0.0f, 49.8f,   4.7f,  88.2f }  // 3 lower-left stripes
 	};
@@ -231,13 +238,19 @@ inline void getNebulaAvoidBoxes(int slot, const MmBox*& outBoxes, int& outCount)
 	} else if (slot == 1) {
 		outBoxes = monzoNeb;
 		outCount = static_cast<int>(sizeof(monzoNeb) / sizeof(monzoNeb[0]));
-	} else {
+	} else if (slot == 2) {
 		outBoxes = chordNeb;
 		outCount = static_cast<int>(sizeof(chordNeb) / sizeof(chordNeb[0]));
+	} else {
+		outBoxes = nullptr;
+		outCount = 0;
 	}
 }
 
 inline float openNebulaMask(float x, float y, const MmBox* boxes, int count, float fadeMm = 0.65f) {
+	if (!boxes || count <= 0) {
+		return 1.f;
+	}
 	float minDist = 1e9f;
 	for (int i = 0; i < count; i++) {
 		float dx = std::max(boxes[i].x0 - x, std::max(0.f, x - boxes[i].x1));
@@ -261,24 +274,27 @@ struct CachedSlot {
 };
 
 inline const CachedSlot& getOrCreateTextures(NVGcontext* vg, int slot) {
-	static CachedSlot cache[3];
-	slot = (slot >= 0 && slot <= 2) ? slot : 0;
+	static CachedSlot cache[4];
+	slot = (slot >= 0 && slot <= 3) ? slot : 0;
 	if (cache[slot].vg == vg && cache[slot].imageHandle > 0 && cache[slot].nebulaGlowHandle > 0
 		&& cache[slot].starGlowHandle > 0 && cache[slot].starBloomHandle > 0) {
 		return cache[slot];
 	}
 
-	const float xStart = (slot == 0) ? 0.f : ((slot == 1) ? AUTOTUNER_W_MM : (AUTOTUNER_W_MM + MONZO_W_MM));
-	const float wMm = (slot == 0) ? AUTOTUNER_W_MM : ((slot == 1) ? MONZO_W_MM : CHORD_W_MM);
-	const int texW = 1020;
+	const bool isBlank = (slot == 3);
+	const float xStart = (slot == 0) ? 0.f : ((slot == 1) ? AUTOTUNER_W_MM : ((slot == 2) ? (AUTOTUNER_W_MM + MONZO_W_MM) : 0.f));
+	const float wMm = (slot == 0) ? AUTOTUNER_W_MM : ((slot == 1) ? MONZO_W_MM : ((slot == 2) ? CHORD_W_MM : BLANK_W_MM));
+	const int texW = (slot == 3) ? 1440 : ((slot == 2) ? 1380 : 1020);
 	const int texH = 760;
 
 	// Compute smooth domain-warped 3D Cylindrical Simplex fBm at half resolution (fast ~6 ms once!)
 	const int lowW = texW / 2;
 	const int lowH = texH / 2;
 	const float L = 56.f;
-	const float R = TOTAL_W_MM / (2.f * static_cast<float>(M_PI) * L);
-	const float twoPiOverTot = 2.f * static_cast<float>(M_PI) / TOTAL_W_MM;
+	const float cylCircumf = isBlank ? BLANK_W_MM : TOTAL_W_MM;
+	const float R = cylCircumf / (2.f * static_cast<float>(M_PI) * L);
+	const float twoPiOverTot = 2.f * static_cast<float>(M_PI) / cylCircumf;
+	const float zSeedOff = isBlank ? 17.3f : 0.f;
 
 	std::vector<float> lowR(lowW * lowH);
 	std::vector<float> lowG(lowW * lowH);
@@ -287,7 +303,7 @@ inline const CachedSlot& getOrCreateTextures(NVGcontext* vg, int slot) {
 
 	for (int y = 0; y < lowH; y++) {
 		const float yMm = (static_cast<float>(y) + 0.5f) * (PANEL_H_MM / static_cast<float>(lowH));
-		const float nz = yMm / L;
+		const float nz = yMm / L + zSeedOff;
 		for (int x = 0; x < lowW; x++) {
 			const float xMm = xStart + (static_cast<float>(x) + 0.5f) * (wMm / static_cast<float>(lowW));
 			const float theta = twoPiOverTot * xMm;
@@ -387,7 +403,7 @@ inline const CachedSlot& getOrCreateTextures(NVGcontext* vg, int slot) {
 		{208.f, 106.f, 255.f}  // radiant violet
 	};
 
-	uint32_t rng = (slot == 0) ? 0x56A1337Bu : ((slot == 1) ? 0x8C3D91E5u : 0xD24F7A19u);
+	uint32_t rng = (slot == 0) ? 0x56A1337Bu : ((slot == 1) ? 0x8C3D91E5u : ((slot == 2) ? 0xD24F7A19u : 0x91B4C63Du));
 	const int nStars = static_cast<int>(texW * texH * 0.0034f);
 	const float pxToMmX = wMm / static_cast<float>(texW);
 	const float pxToMmY = PANEL_H_MM / static_cast<float>(texH);
@@ -597,17 +613,18 @@ inline const CachedSlot& getOrCreateTextures(NVGcontext* vg, int slot) {
 		}
 	}
 
+	const int imgFlags = isBlank ? NVG_IMAGE_REPEATX : 0;
 	cache[slot].vg = vg;
-	cache[slot].imageHandle = nvgCreateImageRGBA(vg, texW, texH, 0, rgba.data());
-	cache[slot].nebulaGlowHandle = nvgCreateImageRGBA(vg, lowW, lowH, 0, nebGlowRgba.data());
-	cache[slot].starGlowHandle = nvgCreateImageRGBA(vg, texW, texH, 0, glowRgba.data());
-	cache[slot].starBloomHandle = nvgCreateImageRGBA(vg, lowW, lowH, 0, bloomRgba.data());
+	cache[slot].imageHandle = nvgCreateImageRGBA(vg, texW, texH, imgFlags, rgba.data());
+	cache[slot].nebulaGlowHandle = nvgCreateImageRGBA(vg, lowW, lowH, imgFlags, nebGlowRgba.data());
+	cache[slot].starGlowHandle = nvgCreateImageRGBA(vg, texW, texH, imgFlags, glowRgba.data());
+	cache[slot].starBloomHandle = nvgCreateImageRGBA(vg, lowW, lowH, imgFlags, bloomRgba.data());
 	return cache[slot];
 }
 
 } // namespace cosmic
 
-inline void drawCosmicBackdrop(NVGcontext* vg, float w, float h, int slot) {
+inline void drawCosmicBackdropOffset(NVGcontext* vg, float w, float h, int slot, float patW, float xOff) {
 	int img = cosmic::getOrCreateTextures(vg, slot).imageHandle;
 	if (img <= 0) {
 		nvgBeginPath(vg);
@@ -616,14 +633,18 @@ inline void drawCosmicBackdrop(NVGcontext* vg, float w, float h, int slot) {
 		nvgFill(vg);
 		return;
 	}
-	NVGpaint p = nvgImagePattern(vg, 0.f, 0.f, w, h, 0.f, img, 1.f);
+	NVGpaint p = nvgImagePattern(vg, -xOff, 0.f, patW, h, 0.f, img, 1.f);
 	nvgBeginPath(vg);
 	nvgRect(vg, 0.f, 0.f, w, h);
 	nvgFillPaint(vg, p);
 	nvgFill(vg);
 }
 
-inline void drawCosmicStarGlow(NVGcontext* vg, float w, float h, int slot) {
+inline void drawCosmicBackdrop(NVGcontext* vg, float w, float h, int slot) {
+	drawCosmicBackdropOffset(vg, w, h, slot, w, 0.f);
+}
+
+inline void drawCosmicStarGlowOffset(NVGcontext* vg, float w, float h, int slot, float patW, float xOff) {
 	const auto& tex = cosmic::getOrCreateTextures(vg, slot);
 	if (tex.starGlowHandle <= 0) {
 		return;
@@ -634,7 +655,7 @@ inline void drawCosmicStarGlow(NVGcontext* vg, float w, float h, int slot) {
 	// 1. Subtle emissive cosmic nebula glow (soft luminous filaments even in dark room mode)
 	if (tex.nebulaGlowHandle > 0) {
 		const float nebGain = std::max(0.35f, std::min(1.f, 0.65f + 0.65f * rack::settings::haloBrightness));
-		NVGpaint pn = nvgImagePattern(vg, 0.f, 0.f, w, h, 0.f, tex.nebulaGlowHandle, nebGain);
+		NVGpaint pn = nvgImagePattern(vg, -xOff, 0.f, patW, h, 0.f, tex.nebulaGlowHandle, nebGain);
 		nvgBeginPath(vg);
 		nvgRect(vg, 0.f, 0.f, w, h);
 		nvgFillPaint(vg, pn);
@@ -644,7 +665,7 @@ inline void drawCosmicStarGlow(NVGcontext* vg, float w, float h, int slot) {
 	// 2. Wide optical starlight bloom halo (responds to VCV Rack's View -> Light bloom slider!)
 	if (tex.starBloomHandle > 0) {
 		const float bloomGain = std::max(0.25f, std::min(1.f, 0.45f + 1.45f * rack::settings::haloBrightness));
-		NVGpaint pb = nvgImagePattern(vg, 0.f, 0.f, w, h, 0.f, tex.starBloomHandle, bloomGain);
+		NVGpaint pb = nvgImagePattern(vg, -xOff, 0.f, patW, h, 0.f, tex.starBloomHandle, bloomGain);
 		nvgBeginPath(vg);
 		nvgRect(vg, 0.f, 0.f, w, h);
 		nvgFillPaint(vg, pb);
@@ -652,12 +673,16 @@ inline void drawCosmicStarGlow(NVGcontext* vg, float w, float h, int slot) {
 	}
 
 	// 3. Crisp self-illuminating star cores & inner coronas
-	NVGpaint p = nvgImagePattern(vg, 0.f, 0.f, w, h, 0.f, tex.starGlowHandle, 1.f);
+	NVGpaint p = nvgImagePattern(vg, -xOff, 0.f, patW, h, 0.f, tex.starGlowHandle, 1.f);
 	nvgBeginPath(vg);
 	nvgRect(vg, 0.f, 0.f, w, h);
 	nvgFillPaint(vg, p);
 	nvgFill(vg);
 	nvgRestore(vg);
+}
+
+inline void drawCosmicStarGlow(NVGcontext* vg, float w, float h, int slot) {
+	drawCosmicStarGlowOffset(vg, w, h, slot, w, 0.f);
 }
 
 namespace cosmic {
@@ -673,8 +698,8 @@ struct TwinkleStar {
 };
 
 inline const std::vector<TwinkleStar>& getTwinkleStars(int slot) {
-	static std::vector<TwinkleStar> stars[3];
-	slot = (slot >= 0 && slot <= 2) ? slot : 0;
+	static std::vector<TwinkleStar> stars[4];
+	slot = (slot >= 0 && slot <= 3) ? slot : 0;
 	if (!stars[slot].empty()) {
 		return stars[slot];
 	}
@@ -688,13 +713,13 @@ inline const std::vector<TwinkleStar>& getTwinkleStars(int slot) {
 		{255, 182, 124}  // warm amber starlight
 	};
 
-	const float wMm = (slot == 0) ? AUTOTUNER_W_MM : ((slot == 1) ? MONZO_W_MM : CHORD_W_MM);
+	const float wMm = (slot == 0) ? AUTOTUNER_W_MM : ((slot == 1) ? MONZO_W_MM : ((slot == 2) ? CHORD_W_MM : BLANK_W_MM));
 	const MmBox* avoid = nullptr;
 	int avoidCount = 0;
 	getAvoidBoxes(slot, avoid, avoidCount);
 
-	uint32_t rng = (slot == 0) ? 0x71E4A93Du : ((slot == 1) ? 0x3B9F2C61u : 0xA47E51C3u);
-	const int target = (slot == 0) ? 30 : 26;
+	uint32_t rng = (slot == 0) ? 0x71E4A93Du : ((slot == 1) ? 0x3B9F2C61u : ((slot == 2) ? 0xA47E51C3u : 0x5D82E94Bu));
+	const int target = (slot == 0) ? 30 : ((slot == 3) ? 44 : 26);
 	int tries = 0;
 
 	while (static_cast<int>(stars[slot].size()) < target && tries < 4000) {
@@ -1153,6 +1178,143 @@ struct OledDropdownParam : ParamWidget {
 			return;
 		}
 		ParamWidget::onButton(e);
+	}
+};
+
+// Sleek vertical cosmic fader with glowing accent fill on layer 1 and tactile hardware cap.
+template <typename TModule>
+struct VsSlider : app::SliderKnob {
+	NVGcolor mAccentDark = nvgRGB(190, 95, 255);
+	NVGcolor mAccentLight = nvgRGB(90, 175, 255);
+	float mPreviewNorm = 0.5f;
+	int mTicks = 5;
+
+	VsSlider() {
+		box.size = mm2px(Vec(7.6f, 27.5f));
+		speed = 0.85f;
+	}
+
+	void configure(Vec sizeMm, NVGcolor accentDark, NVGcolor accentLight, float previewNorm = 0.5f, int ticks = 5) {
+		Vec center = box.getCenter();
+		box.size = mm2px(sizeMm);
+		box.pos = center.minus(box.size.div(2.f));
+		mAccentDark = accentDark;
+		mAccentLight = accentLight;
+		mPreviewNorm = previewNorm;
+		mTicks = ticks;
+	}
+
+	float getNormValue() {
+		if (engine::ParamQuantity* pq = getParamQuantity()) {
+			const float span = pq->getMaxValue() - pq->getMinValue();
+			if (span > 1e-6f) {
+				return clamp((pq->getValue() - pq->getMinValue()) / span, 0.f, 1.f);
+			}
+		}
+		return mPreviewNorm;
+	}
+
+	void draw(const DrawArgs& args) override {
+		auto* mod = static_cast<TModule*>(module);
+		const bool isDark = resolveModuleDark(mod);
+		const float w = box.size.x;
+		const float h = box.size.y;
+		const float cx = w * 0.5f;
+		const float padY = mm2px(2.4f);
+		const float trackTop = padY;
+		const float trackBot = h - padY;
+		const float trackH = trackBot - trackTop;
+		const float trackW = mm2px(1.7f);
+
+		// Subtle horizontal scale ticks along both sides of the slot
+		if (mTicks >= 2) {
+			nvgBeginPath(args.vg);
+			for (int i = 0; i < mTicks; i++) {
+				const float frac = static_cast<float>(i) / static_cast<float>(mTicks - 1);
+				const float ty = trackBot - frac * trackH;
+				nvgMoveTo(args.vg, cx - mm2px(2.6f), ty);
+				nvgLineTo(args.vg, cx - mm2px(1.5f), ty);
+				nvgMoveTo(args.vg, cx + mm2px(1.5f), ty);
+				nvgLineTo(args.vg, cx + mm2px(2.6f), ty);
+			}
+			nvgStrokeColor(args.vg, isDark ? nvgRGBA(205, 165, 255, 72) : nvgRGBA(40, 48, 62, 85));
+			nvgStrokeWidth(args.vg, 0.7f);
+			nvgStroke(args.vg);
+		}
+
+		// Recessed slot groove
+		nvgBeginPath(args.vg);
+		nvgRoundedRect(args.vg, cx - trackW * 0.5f, trackTop - mm2px(0.6f), trackW, trackH + mm2px(1.2f), trackW * 0.5f);
+		nvgFillColor(args.vg, isDark ? nvgRGB(7, 2, 14) : nvgRGB(24, 28, 36));
+		nvgFill(args.vg);
+		nvgStrokeColor(args.vg, isDark ? nvgRGBA(170, 0, 255, 115) : nvgRGBA(0, 0, 0, 185));
+		nvgStrokeWidth(args.vg, 0.75f);
+		nvgStroke(args.vg);
+
+		// Hardware fader cap
+		const float norm = getNormValue();
+		const float cy = trackBot - norm * trackH;
+		const float capW = mm2px(6.0f);
+		const float capH = mm2px(3.2f);
+		const float capX = cx - capW * 0.5f;
+		const float capY = cy - capH * 0.5f;
+
+		// Soft drop shadow
+		nvgBeginPath(args.vg);
+		nvgRoundedRect(args.vg, capX, capY + mm2px(0.45f), capW, capH, mm2px(0.65f));
+		nvgFillColor(args.vg, nvgRGBA(0, 0, 0, 120));
+		nvgFill(args.vg);
+
+		// Metallic dark cap body
+		NVGpaint capGrad = nvgLinearGradient(args.vg, capX, capY, capX, capY + capH,
+			isDark ? nvgRGB(54, 46, 68) : nvgRGB(58, 62, 70),
+			isDark ? nvgRGB(22, 16, 30) : nvgRGB(22, 24, 30));
+		nvgBeginPath(args.vg);
+		nvgRoundedRect(args.vg, capX, capY, capW, capH, mm2px(0.65f));
+		nvgFillPaint(args.vg, capGrad);
+		nvgFill(args.vg);
+		nvgStrokeColor(args.vg, isDark ? nvgRGBA(215, 180, 255, 140) : nvgRGBA(255, 255, 255, 90));
+		nvgStrokeWidth(args.vg, 0.7f);
+		nvgStroke(args.vg);
+	}
+
+	void drawLayer(const DrawArgs& args, int layer) override {
+		if (layer == 1) {
+			auto* mod = static_cast<TModule*>(module);
+			const bool isDark = resolveModuleDark(mod);
+			const float w = box.size.x;
+			const float h = box.size.y;
+			const float cx = w * 0.5f;
+			const float padY = mm2px(2.4f);
+			const float trackTop = padY;
+			const float trackBot = h - padY;
+			const float trackH = trackBot - trackTop;
+			const float norm = getNormValue();
+			const float cy = trackBot - norm * trackH;
+			const NVGcolor acc = isDark ? mAccentDark : mAccentLight;
+
+			// Glowing fill bar below the cap
+			if (norm > 0.01f) {
+				const float fillH = std::max(0.f, trackBot - cy - mm2px(1.5f));
+				if (fillH > 0.5f) {
+					const float fillW = mm2px(1.05f);
+					nvgBeginPath(args.vg);
+					nvgRoundedRect(args.vg, cx - fillW * 0.5f, trackBot - fillH, fillW, fillH, fillW * 0.5f);
+					nvgFillColor(args.vg, nvgRGBA(acc.r * 255, acc.g * 255, acc.b * 255, 225));
+					nvgFill(args.vg);
+				}
+			}
+
+			// Glowing indicator hairline across center of fader cap
+			const float capLineW = mm2px(4.2f);
+			nvgBeginPath(args.vg);
+			nvgMoveTo(args.vg, cx - capLineW * 0.5f, cy);
+			nvgLineTo(args.vg, cx + capLineW * 0.5f, cy);
+			nvgStrokeColor(args.vg, nvgRGBA(acc.r * 255, acc.g * 255, acc.b * 255, 250));
+			nvgStrokeWidth(args.vg, 1.35f);
+			nvgStroke(args.vg);
+		}
+		app::SliderKnob::drawLayer(args, layer);
 	}
 };
 

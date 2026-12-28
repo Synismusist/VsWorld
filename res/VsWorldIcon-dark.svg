@@ -1,0 +1,11 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="7.2mm" height="7.2mm" viewBox="220.34 107.9 7.2 7.2" version="1.1"><g transform="translate(223.94,111.5) scale(0.95) translate(-82.03,-121.69)" style="fill:#ffffff;stroke:#000000;stroke-width:1.00157">
+    <rect style="fill:#333333;stroke:#000000;stroke-width:0.430126" id="rect4-1" width="5.2779541" height="4.8451529" x="37.387913" y="116.38544" rx="1.2037843" transform="translate(42.004,2.8820067)" />
+    <path d="m 82.020627,120.22667 1.431452,0.34262 v 1.56102 l -1.431452,-0.55254 z" style="fill:#000000;fill-rule:evenodd;stroke:#000000;stroke-linejoin:round" id="path4-1" />
+    <path d="m 80.500785,120.57595 v 1.56509 l 1.519842,-0.56327 v -1.3511 z" style="fill:#000000;fill-rule:evenodd;stroke:#333333;stroke-width:1.10182;stroke-linejoin:round" id="path5-9" />
+    <path d="m 80.500785,122.14104 1.419571,0.76011 1.531723,-0.77084 -1.431452,-0.55254 z" style="fill:#000000;fill-rule:evenodd;stroke:#000000;stroke-linejoin:round" id="path6" />
+    <path d="m 80.500785,120.57595 1.419571,0.47134 1.531723,-0.478 -1.431452,-0.34262 z" style="fill:#ffffff;fill-rule:evenodd;stroke:#000000;stroke-linejoin:round" id="path8-7" />
+    <path d="m 81.920356,121.04729 v 1.85386 l 1.531723,-0.77084 v -1.56102 z" style="fill:#aa00ff;fill-opacity:1;stroke:#000000" id="path9-3" />
+    <path d="m 80.500785,120.57595 1.419571,0.47134 v 1.85386 l -1.419571,-0.76011 z" style="fill:#ffaa00;fill-opacity:1;stroke:#000000" id="path10-8" />
+  </g>
+</svg>

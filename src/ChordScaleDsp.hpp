@@ -37,6 +37,46 @@ enum QuantMode {
 	NUM_QUANT_MODES = 4
 };
 
+enum PlayDirection {
+	DIR_FWD = 0,
+	DIR_REV = 1,
+	DIR_PENDULUM = 2,
+	DIR_RANDOM = 3,
+	DIR_DRUNK = 4,
+	NUM_PLAY_DIRS = 5
+};
+
+enum StageMode {
+	STAGE_PLAY = 0,
+	STAGE_REPEAT = 1,
+	STAGE_HOLD = 2,
+	STAGE_SKIP = 3,
+	NUM_STAGE_MODES = 4
+};
+
+enum CounterpointMode {
+	CP_OFF = 0,
+	CP_CONTRARY = 1,
+	CP_HARMONY = 2,
+	CP_BASS = 3,
+	NUM_CP_MODES = 4
+};
+
+enum MelClockMode {
+	MCLK_AUTO = 0,
+	MCLK_DIV4 = 1,
+	MCLK_DIV3 = 2,
+	MCLK_DIV2 = 3,
+	MCLK_1X = 4,
+	MCLK_X2 = 5,
+	MCLK_X3 = 6,
+	MCLK_X4 = 7,
+	NUM_MCLK_MODES = 8
+};
+
+static constexpr int NUM_POLY_PRESETS = 9;
+static constexpr int POLY_LEN_PRESETS[NUM_POLY_PRESETS] = {0, 3, 5, 7, 8, 9, 11, 13, 16};
+
 enum ChordQuality {
 	CHORD_MAJ7 = 0,
 	CHORD_MIN7,
@@ -177,9 +217,13 @@ inline JiPitch makeJiPitch(int64_t num, int64_t den, int eqPrime, bool snap12Tet
 	p.den = static_cast<int>(den);
 	const float eqOct = std::log2(static_cast<float>(eqPrime));
 	if (snap12Tet && eqPrime == 2) {
-		int pc = (forcedPc >= 0) ? (forcedPc % 12)
+		static const int kTetN[12] = {1, 16, 9, 6, 5, 4, 45, 3, 8, 5, 9, 15};
+		static const int kTetD[12] = {1, 15, 8, 5, 4, 3, 32, 2, 5, 3, 5, 8};
+		int pc = (forcedPc >= 0) ? (((forcedPc % 12) + 12) % 12)
 			: (static_cast<int>(std::round(std::log2(static_cast<double>(num) / static_cast<double>(den)) * 12.0)) % 12 + 12) % 12;
 		p.pc12 = pc;
+		p.num = kTetN[pc];
+		p.den = kTetD[pc];
 		p.oct = static_cast<float>(pc) / 12.f;
 	}
 	else {
@@ -227,6 +271,9 @@ static const char* CHORD_QUALITY_LONG[NUM_CHORD_QUALITIES] = {
 struct ProgressionStep {
 	int rootIdx = 0;       // 0..11 (or 0..12 in BP)
 	int quality = CHORD_MAJ7;
+	int beats = 1;         // 1..8 stage duration in clock pulses
+	float prob = 1.f;      // 0..1 stage play probability
+	int stageMode = STAGE_PLAY; // PLAY / REPEAT / HOLD / SKIP
 	bool customRecorded = false;
 	int customCount = 0;
 	std::array<JiPitch, CS_MAX_CHORD_NOTES> customNotes{};
@@ -256,6 +303,9 @@ struct SolvedStep {
 	std::array<ScaleCandidate, CS_MAX_CANDS> cands{};
 	int chosenIdx = 0;
 	int pinnedIdx = -1;            // >= 0 when user manually pinned a scale pill for this step
+	int beats = 1;                 // 1..8 stage duration
+	float prob = 1.f;              // 0..1 stage play probability
+	int stageMode = STAGE_PLAY;    // PLAY / REPEAT / HOLD / SKIP
 	int changedFromPrev = 0;       // integer delta count (Δ0, Δ1, Δ2...)
 	float edgeCostFromPrev = 0.f;  // Tenney transition cost from prev step
 	uint16_t changedNoteMask = 0;  // bits in chosen scale that changed from prev step
@@ -465,16 +515,18 @@ inline bool evaluateScaleForChord(
 			float hd = tenneyPitchDist(cand.notes[s], chord[c], tenneyMetric, eqOct);
 			sumHd += hd;
 			if (dOct < minCentsOct) minCentsOct = dOct;
-			// Classic avoid note: a minor 2nd (<= 115c) above a chord tone with high Tenney tension
-			float above = wrapOct(cand.notes[s].oct - chord[c].oct, eqOct);
-			if (above > 0.03f && above < 0.105f && hd > 3.2f) {
+			// Classic & microtonal avoid note: Plomp-Levelt roughness rub (30..140c above OR below a chord tone)
+			// with high Tenney tension — catches 12-TET b9, 7/11/13-limit micro-clashes & BP 133c rubs!
+			if (dOct > 0.025f && dOct < 0.118f && hd > 3.2f) {
 				harshRub = true;
 			}
 		}
-		if (harshRub) {
+		const float noteAvgHd = (chordCount > 0) ? (sumHd / static_cast<float>(chordCount)) : 0.f;
+		const float hdAvoidThresh = (eqOct > 1.25f) ? 8.2f : 7.2f;
+		if (harshRub || noteAvgHd > hdAvoidThresh) {
 			cand.avoidMask |= static_cast<uint16_t>(1u << s);
 		}
-		fitSum += (chordCount > 0) ? (sumHd / static_cast<float>(chordCount)) : 0.f;
+		fitSum += noteAvgHd;
 	}
 
 	const float avgFit = (nonChordCnt > 0) ? (fitSum / static_cast<float>(nonChordCnt)) : 0.f;
@@ -981,6 +1033,9 @@ inline void solveChordScaleProgression(
 		);
 		ss.chosenIdx = 0;
 		ss.pinnedIdx = -1;
+		ss.beats = std::max(1, std::min(prog[t].beats, 8));
+		ss.prob = std::max(0.f, std::min(prog[t].prob, 1.f));
+		ss.stageMode = std::max(0, std::min(prog[t].stageMode, NUM_STAGE_MODES - 1));
 		if (prog[t].pinnedScale[0] != '\0') {
 			for (int k = 0; k < ss.candCount; k++) {
 				if (std::strcmp(ss.cands[k].name, prog[t].pinnedScale) == 0) {
@@ -1324,6 +1379,443 @@ inline float quantizeToChordScale(
 	return bestV;
 }
 
+// Deterministic hash returning a uniform float in [0, 1) for repeatable generative loops.
+inline uint32_t csMixHash(uint32_t seed, uint32_t a, uint32_t b, uint32_t c) {
+	uint32_t h = seed * 0x9E3779B9u ^ 0x85EBCA6Bu;
+	h ^= a * 0xC2B2AE35u; h = (h ^ (h >> 16)) * 0x7FEB352Du;
+	h ^= b * 0x27D4EB2Fu; h = (h ^ (h >> 15)) * 0x846CA68Bu;
+	h ^= c * 0x165667B1u; h ^= (h >> 16);
+	return h;
+}
+
+inline float csHash01(uint32_t seed, uint32_t a, uint32_t b, uint32_t c) {
+	return static_cast<float>(csMixHash(seed, a, b, c) & 0x00FFFFFFu) * (1.f / 16777216.f);
+}
+
+// Harmonic Scale Wander: probabilistically explores Tenney-nearby alternative scales
+// in the candidate graph as wander rises from 0..1 (deterministic for a given seed & cycle).
+inline int pickWanderedScaleIdx(
+	const SolvedStep& step,
+	const ScaleCandidate& prevScale,
+	float wander,
+	int tenneyMetric,
+	float eqOct,
+	uint32_t seed,
+	uint32_t cycle,
+	int stepIdx
+) {
+	if (step.pinnedIdx >= 0 || wander <= 0.015f || step.candCount <= 1) {
+		return std::max(0, std::min(step.chosenIdx, std::max(0, step.candCount - 1)));
+	}
+	const int maxK = std::min(step.candCount, 6); // stay within visible graph pills so wander is always visible!
+	// Probability of even deviating from the Viterbi optimal scale scales smoothly with wander^1.2
+	const float devRoll = csHash01(seed, cycle, static_cast<uint32_t>(stepIdx), 0x1337u);
+	if (devRoll > wander * 0.88f) {
+		return std::max(0, std::min(step.chosenIdx, step.candCount - 1));
+	}
+
+	// Score candidates by Tenney transition smoothness from previous scale (softmax weighted by wander temperature)
+	const float temp = 0.55f + 2.8f * wander;
+	float weights[6]{};
+	float sumW = 0.f;
+	for (int k = 0; k < maxK; k++) {
+		float eCost = 0.f;
+		int chg = 0;
+		uint16_t mask = 0;
+		computeScaleTransition(prevScale, step.cands[k], tenneyMetric, eqOct, eCost, chg, mask);
+		float totalCost = eCost + step.cands[k].nodeCost;
+		if (k == step.chosenIdx) {
+			totalCost *= (1.f - 0.35f * (1.f - wander));
+		}
+		float w = std::exp(-totalCost / temp);
+		weights[k] = w;
+		sumW += w;
+	}
+	if (sumW <= 1e-9f) {
+		return step.chosenIdx;
+	}
+	float r = csHash01(seed, cycle, static_cast<uint32_t>(stepIdx), 0x42A1u) * sumW;
+	for (int k = 0; k < maxK; k++) {
+		r -= weights[k];
+		if (r <= 0.f) {
+			return k;
+		}
+	}
+	return step.chosenIdx;
+}
+
+// Voicing Wander: gently shifts one upper chord voice by ±1 equave at higher wander,
+// keeping the chord cluster-free and harmonically pure.
+inline void applyVoicingWander(
+	const SolvedStep& step,
+	float wander,
+	float eqOct,
+	uint32_t seed,
+	uint32_t cycle,
+	int stepIdx,
+	std::array<float, CS_MAX_CHORD_NOTES>& outVolts
+) {
+	outVolts = step.voicedVolts;
+	if (wander < 0.22f || step.chordCount < 3) {
+		return;
+	}
+	const float roll = csHash01(seed, cycle, static_cast<uint32_t>(stepIdx), 0x91C3u);
+	if (roll > (wander - 0.18f) * 0.85f) {
+		return;
+	}
+	const int uCnt = step.chordCount - 1;
+	const int pick = 1 + static_cast<int>(csMixHash(seed, cycle, static_cast<uint32_t>(stepIdx), 0x55AAu) % static_cast<uint32_t>(uCnt));
+	const float dir = (csHash01(seed, cycle, static_cast<uint32_t>(stepIdx), 0x77BBu) < 0.5f) ? eqOct : -eqOct;
+	const float cand = outVolts[pick] + dir;
+	// Keep shifted voice warm and cluster-free relative to all other voices
+	if (cand < outVolts[0] + 0.25f || cand > 1.65f) {
+		return;
+	}
+	for (int i = 0; i < step.chordCount; i++) {
+		if (i != pick && std::fabs(cand - outVolts[i]) < 0.14f * eqOct) {
+			return;
+		}
+	}
+	outVolts[pick] = cand;
+}
+
+// Seeded Generative Melody Engine (runs automatically when Melody In is disconnected!).
+// Produces repeatable, singable in-scale phrases with smooth voice-leading contour across octaves/equaves
+// and Tenney consonance weighting against the active chord in all tuning systems (12-TET, 5..13-Limit, BP, Free X-Limit).
+inline float generateSeededMelodyNote(
+	const ScaleCandidate& scale,
+	float wander,
+	float motion,
+	float eqOct,
+	uint32_t seed,
+	uint32_t cycle,
+	int stepIdx,
+	int subdivIdx,
+	int& ioLastScaleIdx,
+	int& outScaleIdx,
+	bool& outShouldTrigger,
+	float sleepAmt = 0.f,
+	int tenneyMetric = 0,
+	float* ioLastMelVolt = nullptr
+) {
+	outShouldTrigger = false;
+	if (scale.noteCount <= 0) {
+		outScaleIdx = -1;
+		return 0.f;
+	}
+
+	const bool isTritave = (eqOct > 1.25f);
+	const float minMelV = isTritave ? (-0.05f) : (-0.15f);
+	const float maxMelV = isTritave ? (1.12f * eqOct) : (1.35f * eqOct);
+	const float prevV = (ioLastMelVolt && std::isfinite(*ioLastMelVolt))
+		? *ioLastMelVolt
+		: scale.notes[std::max(0, std::min(ioLastScaleIdx, scale.noteCount - 1))].oct;
+
+	// Organic phrase-level Sleep / Breathing window (clusters rests musically for 2-step windows)
+	if (sleepAmt > 0.01f) {
+		const uint32_t phraseWin = static_cast<uint32_t>(std::max(0, stepIdx) / 2);
+		const float sleepRoll = csHash01(seed, cycle, phraseWin, 0x51EEu);
+		if (sleepRoll < sleepAmt * 0.72f) {
+			outScaleIdx = std::max(0, std::min(ioLastScaleIdx, scale.noteCount - 1));
+			return prevV;
+		}
+	}
+
+	// Determine whether a note triggers on this subdivision (downbeat favors sounding; rests breathe organically)
+	const float trigScale = std::max(0.15f, 1.f - 0.55f * sleepAmt);
+	const float trigProb = ((subdivIdx == 0)
+		? std::min(1.f, 0.25f + motion * 0.90f)
+		: std::min(0.92f, motion * 0.88f)) * trigScale;
+	const float trigRoll = csHash01(seed, cycle, static_cast<uint32_t>(stepIdx * 16 + subdivIdx), 0xA11Cu);
+	if (motion <= 0.02f || trigRoll > trigProb) {
+		outScaleIdx = std::max(0, std::min(ioLastScaleIdx, scale.noteCount - 1));
+		return prevV;
+	}
+
+	outShouldTrigger = true;
+
+	// Build candidate scale degrees biased by harmonic tier:
+	// low Wander -> chord tones; mid Wander -> non-avoid consonant scale tones; high Wander -> all scale tones
+	const float tierRoll = csHash01(seed, cycle, static_cast<uint32_t>(stepIdx * 16 + subdivIdx), 0xB22Du);
+	const bool preferChordTone = (subdivIdx == 0 && tierRoll < (0.85f - 0.42f * wander))
+		|| (tierRoll < (0.76f - 0.58f * wander));
+	const bool avoidAvoids = (wander < 0.78f);
+
+	int pool[CS_MAX_SCALE_NOTES]{};
+	int poolCnt = 0;
+	for (int i = 0; i < scale.noteCount; i++) {
+		const bool isChord = ((scale.chordMask >> i) & 1u) != 0u;
+		const bool isAvoid = ((scale.avoidMask >> i) & 1u) != 0u;
+		if (preferChordTone && !isChord) continue;
+		if (avoidAvoids && isAvoid) continue;
+		pool[poolCnt++] = i;
+	}
+	if (poolCnt == 0) {
+		for (int i = 0; i < scale.noteCount; i++) {
+			if (!avoidAvoids || !(((scale.avoidMask >> i) & 1u) != 0u)) pool[poolCnt++] = i;
+		}
+	}
+	if (poolCnt == 0) {
+		for (int i = 0; i < scale.noteCount; i++) pool[poolCnt++] = i;
+	}
+
+	// Score every candidate by:
+	// 1) Continuous melodic contour proximity (closest equave copy to prevV -> zero wild 1902c BP leaps!)
+	// 2) Tenney consonance against the active chord tones (keeps 7/11/13-Limit, BP & Free X-Limit sweet & musical!)
+	const float stepSpreadOct = (0.34f + 0.44f * wander) * eqOct;
+	float weights[CS_MAX_SCALE_NOTES]{};
+	float candVolts[CS_MAX_SCALE_NOTES]{};
+	float sumW = 0.f;
+
+	for (int k = 0; k < poolCnt; k++) {
+		const int idx = pool[k];
+		const JiPitch& np = scale.notes[idx];
+		const bool isChord = ((scale.chordMask >> idx) & 1u) != 0u;
+
+		// Pick the octave/equave copy closest to prevV within the warm singable melody range
+		float bestV = np.oct;
+		float bestDist = 1e9f;
+		for (int o = -1; o <= 2; o++) {
+			const float tv = np.oct + static_cast<float>(o) * eqOct;
+			if (tv < minMelV || tv > maxMelV) continue;
+			const float d = std::fabs(tv - prevV);
+			if (d < bestDist) {
+				bestDist = d;
+				bestV = tv;
+			}
+		}
+		candVolts[k] = bestV;
+
+		// Smooth stepwise contour preference (with anti-stagnation so phrases always sing cleanly even in BP!)
+		const float leapOct = std::fabs(bestV - prevV);
+		float contourW = (leapOct < 0.015f)
+			? (0.16f * (1.f - 0.65f * motion))
+			: std::exp(-leapOct / stepSpreadOct);
+
+		// Tenney consonance score against active chord tones in this scale
+		float tenneyW = 1.f;
+		if (!isChord) {
+			float hdSum = 0.f;
+			int cCnt = 0;
+			for (int c = 0; c < scale.noteCount; c++) {
+				if (((scale.chordMask >> c) & 1u) == 0u) continue;
+				hdSum += tenneyPitchDist(np, scale.notes[c], tenneyMetric, eqOct);
+				cCnt++;
+			}
+			if (cCnt > 0) {
+				const float avgHd = hdSum / static_cast<float>(cCnt);
+				// Soft exponential preference for simple consonant ratios (stronger at low/mid Wander)
+				const float consStrict = 0.32f * (1.15f - 0.65f * wander);
+				tenneyW = std::exp(-std::max(0.f, avgHd - 2.5f) * consStrict);
+			}
+		}
+		else {
+			tenneyW = 1.35f; // pure chord tones always ring cleanly!
+		}
+
+		// Gentle phrase gravity toward comfortable middle register (prevents drifting to ceiling/floor)
+		const float midReg = isTritave ? (0.48f * eqOct) : (0.62f * eqOct);
+		const float regW = std::exp(-std::fabs(bestV - midReg) * 0.45f);
+
+		weights[k] = std::max(0.005f, contourW * tenneyW * regW);
+		sumW += weights[k];
+	}
+
+	float r = csHash01(seed, cycle, static_cast<uint32_t>(stepIdx * 16 + subdivIdx), 0xC33Eu) * sumW;
+	int chosenK = 0;
+	for (int k = 0; k < poolCnt; k++) {
+		r -= weights[k];
+		if (r <= 0.f) {
+			chosenK = k;
+			break;
+		}
+	}
+
+	const int chosen = pool[chosenK];
+	const float finalV = candVolts[chosenK];
+	ioLastScaleIdx = chosen;
+	if (ioLastMelVolt) {
+		*ioLastMelVolt = finalV;
+	}
+	outScaleIdx = chosen;
+	return finalV;
+}
+
+// Tenney-Harmonic-Lock Counterpoint Engine (Voice 2 on Melody Out & M-Trig Out).
+// Generates a consonant second voice (Contrary, Harmony, or Bass) with independent breathing/sleep
+// and exact X-Limit Tenney distance scoring against Voice 1.
+inline float generateCounterpointNote(
+	const ScaleCandidate& scale,
+	int cpMode,
+	bool harmonicLock,
+	int tenneyMetric,
+	float wander,
+	float motion,
+	float sleepAmt,
+	float eqOct,
+	uint32_t seed,
+	uint32_t cycle,
+	int stepIdx,
+	int subdivIdx,
+	int v1ScaleIdx,
+	float v1Volt,
+	float prevV1Volt,
+	int& ioLastCpScaleIdx,
+	float& ioLastCpVolt,
+	int& outCpScaleIdx,
+	bool& outShouldTrigger,
+	bool& outSleeping
+) {
+	outShouldTrigger = false;
+	outSleeping = false;
+	if (cpMode == CP_OFF || scale.noteCount <= 0) {
+		outCpScaleIdx = -1;
+		return ioLastCpVolt;
+	}
+
+	// Bass counterpoint anchors downbeats/even steps for steady polymetric grounding
+	if (cpMode == CP_BASS && subdivIdx > 0) {
+		outCpScaleIdx = std::max(0, std::min(ioLastCpScaleIdx, scale.noteCount - 1));
+		return ioLastCpVolt;
+	}
+
+	// Independent call-and-response Sleep window (phase-offset from Voice 1 so voices trade space!)
+	const float effSleep = std::min(0.92f, 0.12f + sleepAmt * 0.85f);
+	const uint32_t cpWin = static_cast<uint32_t>((std::max(0, stepIdx) + 1) / 2);
+	const float sleepRoll = csHash01(seed ^ 0x5A3Cu, cycle, cpWin, 0xC0DEu);
+	if (sleepAmt > 0.01f && sleepRoll < effSleep * 0.78f) {
+		outSleeping = true;
+		outCpScaleIdx = std::max(0, std::min(ioLastCpScaleIdx, scale.noteCount - 1));
+		return ioLastCpVolt;
+	}
+
+	// Trigger cadence for Voice 2 (slightly calmer than Voice 1 for spacious counterpoint)
+	const float baseTrig = (cpMode == CP_BASS)
+		? std::min(1.f, 0.45f + motion * 0.55f)
+		: ((subdivIdx == 0) ? std::min(0.92f, 0.30f + motion * 0.72f) : std::min(0.70f, motion * 0.62f));
+	const float trigProb = baseTrig * std::max(0.18f, 1.f - 0.52f * sleepAmt);
+	const float trigRoll = csHash01(seed ^ 0x71F2u, cycle, static_cast<uint32_t>(stepIdx * 16 + subdivIdx), 0xE551u);
+	if (motion <= 0.02f || trigRoll > trigProb) {
+		outCpScaleIdx = std::max(0, std::min(ioLastCpScaleIdx, scale.noteCount - 1));
+		return ioLastCpVolt;
+	}
+
+	outShouldTrigger = true;
+
+	const int safeV1Idx = std::max(0, std::min(v1ScaleIdx, scale.noteCount - 1));
+	const JiPitch& v1Pitch = scale.notes[safeV1Idx];
+	const float v1Delta = v1Volt - prevV1Volt;
+	const float targetRegOct = (cpMode == CP_BASS)
+		? -eqOct
+		: ((cpMode == CP_CONTRARY) ? ((v1Volt > 0.75f * eqOct) ? 0.f : -0.0f) : 0.f);
+
+	const float temp = 0.55f + 1.8f * wander;
+	float weights[CS_MAX_SCALE_NOTES]{};
+	float candVolts[CS_MAX_SCALE_NOTES]{};
+	float sumW = 0.f;
+
+	for (int i = 0; i < scale.noteCount; i++) {
+		const JiPitch& cand = scale.notes[i];
+		const bool isChord = ((scale.chordMask >> i) & 1u) != 0u;
+		const bool isAvoid = ((scale.avoidMask >> i) & 1u) != 0u;
+
+		// Choose register cleanly relative to Voice 1 & mode
+		float v = targetRegOct + cand.oct;
+		if (cpMode == CP_BASS) {
+			// Keep bass firmly below middle register [-eqOct, 0.15*eqOct]
+			if (v > 0.15f * eqOct) v -= eqOct;
+		}
+		else if (cpMode == CP_HARMONY) {
+			// Place Voice 2 cleanly a 3rd..6th below Voice 1 (or above if Voice 1 is low)
+			float below = cand.oct;
+			while (below >= v1Volt - 0.14f * eqOct) below -= eqOct;
+			while (below < v1Volt - 1.15f * eqOct) below += eqOct;
+			v = below;
+		}
+		else {
+			// CP_CONTRARY: pick octave closest to previous Voice 2 without crossing into dissonant cluster
+			float bestV = cand.oct;
+			float bestDist = 1e9f;
+			for (int o = -1; o <= 1; o++) {
+				float tv = cand.oct + static_cast<float>(o) * eqOct;
+				if (tv < -0.65f * eqOct || tv > 1.35f * eqOct) continue;
+				float d = std::fabs(tv - ioLastCpVolt);
+				if (std::fabs(tv - v1Volt) < 0.14f * eqOct) d += 0.9f;
+				if (d < bestDist) {
+					bestDist = d;
+					bestV = tv;
+				}
+			}
+			v = bestV;
+		}
+		candVolts[i] = v;
+
+		float cost = 0.f;
+
+		// 1. Harmonic Lock: exact X-Limit Tenney distance between Voice 1 and Voice 2
+		if (harmonicLock) {
+			const int64_t rn = static_cast<int64_t>(cand.num) * static_cast<int64_t>(v1Pitch.den);
+			const int64_t rd = static_cast<int64_t>(cand.den) * static_cast<int64_t>(v1Pitch.num);
+			const float hd = tenneyHeightRatio(rn, rd, tenneyMetric);
+			cost += hd * 0.34f;
+		}
+
+		// 2. Anti-unison & anti-cluster guard (~155c minimum separation)
+		const float intervalAbs = std::fabs(v - v1Volt);
+		float modInt = std::fmod(intervalAbs, eqOct);
+		modInt = std::min(modInt, eqOct - modInt);
+		if (i == safeV1Idx) {
+			cost += (cpMode == CP_BASS) ? 1.2f : 3.2f; // avoid parallel unisons/octaves in counterpoint
+		}
+		else if (modInt < 0.13f * eqOct) {
+			cost += 3.5f; // avoid harsh minor-second / cluster rub
+		}
+
+		// 3. Chord tone & avoid-note bias
+		if (cpMode == CP_BASS) {
+			if (i == 0) cost -= 1.0f; // strong root gravity
+			if (isChord) cost -= 0.85f;
+			else cost += 1.1f;
+		}
+		else {
+			if (isChord) cost -= 0.45f * (1.f - 0.5f * wander);
+			if (isAvoid && wander < 0.72f) cost += 1.6f;
+		}
+
+		// 4. Smooth voice leading from previous Voice 2 pitch
+		const float move = v - ioLastCpVolt;
+		cost += std::fabs(move) * (1.35f - 0.55f * wander);
+
+		// 5. Directional motion preference
+		if (cpMode == CP_CONTRARY && std::fabs(v1Delta) > 0.02f) {
+			if (move * v1Delta < -0.01f) cost -= 1.05f; // genuine contrary motion!
+			else if (move * v1Delta > 0.01f) cost += 0.65f;
+		}
+		else if (cpMode == CP_HARMONY && std::fabs(v1Delta) > 0.02f) {
+			if (move * v1Delta > 0.01f) cost -= 0.55f; // smooth parallel harmony
+		}
+
+		const float w = std::exp(-cost / temp);
+		weights[i] = std::max(1e-4f, w);
+		sumW += weights[i];
+	}
+
+	float r = csHash01(seed ^ 0x9E37u, cycle, static_cast<uint32_t>(stepIdx * 16 + subdivIdx), 0xF123u) * sumW;
+	int chosen = 0;
+	for (int i = 0; i < scale.noteCount; i++) {
+		r -= weights[i];
+		if (r <= 0.f) {
+			chosen = i;
+			break;
+		}
+	}
+
+	ioLastCpScaleIdx = chosen;
+	ioLastCpVolt = candVolts[chosen];
+	outCpScaleIdx = chosen;
+	return candVolts[chosen];
+}
+
 // Fill the active 8-generator lattice parameters for the X-Limit Monzo VCO expander.
 inline void fillExpanderLatticeForTuning(
 	int tuning,
@@ -1353,17 +1845,19 @@ inline void fillExpanderLatticeForTuning(
 			ub = {{  5,  2,  1, 0, 0, 0, 0, 0 }};
 			break;
 		case TUNING_7LIM:
-			lb = {{ -5, -2, -1, -1, 0, 0, 0, 0 }};
-			ub = {{  5,  2,  1,  1, 0, 0, 0, 0 }};
+			// Keep prime 7 purely otonal (0..1) so docked Monzo VCO stays warm & harmonic without 5/7 or 3/7 sub-clashes
+			lb = {{ -5, -2, -1, 0, 0, 0, 0, 0 }};
+			ub = {{  5,  2,  1, 1, 0, 0, 0, 0 }};
 			break;
 		case TUNING_11LIM:
 		case TUNING_FREE_XLIM:
-			lb = {{ -5, -2, -1, -1, -1, 0, 0, 0 }};
-			ub = {{  5,  2,  1,  1,  1, 0, 0, 0 }};
+			// Keep higher primes {7, 11} purely otonal (0..1) -> sweet harmonic timbre without 7/11 or 5/11 metallic beats!
+			lb = {{ -5, -2, -1, 0, 0, 0, 0, 0 }};
+			ub = {{  5,  2,  1, 1, 1, 0, 0, 0 }};
 			break;
 		case TUNING_13LIM:
-			lb = {{ -5, -2, -1, -1, -1, -1, 0, 0 }};
-			ub = {{  5,  2,  1,  1,  1,  1, 0, 0 }};
+			lb = {{ -5, -2, -1, 0, 0, 0, 0, 0 }};
+			ub = {{  5,  2,  1, 1, 1, 1, 0, 0 }};
 			break;
 		default:
 			lb = {{ -5, -2, -1, 0, 0, 0, 0, 0 }};

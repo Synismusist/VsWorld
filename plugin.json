@@ -44,6 +44,14 @@
       ]
     },
     {
+      "slug": "VsWorldBlank",
+      "name": "Cosmic Blank",
+      "description": "Resizable cosmic dark-mode blank panel",
+      "tags": [
+        "Blank"
+      ]
+    },
+    {
       "slug": "XLimitJIAutotuner",
       "name": "X-Limit JI Autotuner (Legacy)",
       "description": "Legacy version replaced by X-Limit JI Autotuner",
