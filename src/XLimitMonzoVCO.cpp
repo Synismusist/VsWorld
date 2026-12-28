@@ -507,22 +507,28 @@ struct XLimitMonzoVCO : Module {
 			}
 		}
 
-		int harmFallback = 2;
-		while (chosenCount < wantPartials && harmFallback <= 256) {
-			const float lgAbs = std::log2(static_cast<float>(harmFallback));
-			const float lg = subharmonicOnly ? -lgAbs : lgAbs;
-			bool dup = false;
-			for (int j = 0; j < chosenCount; j++) {
-				if (std::fabs(lg - mCachedChosen[j].log2Ratio) < 0.008f) {
-					dup = true;
-					break;
+		// Only fall back to integer harmonics when no lattice generators are active at all (all rows 0..0).
+		// Never pollute an explicit Monzo lattice (e.g. Bohlen-Pierce odd-only {3, 5, 7}) with foreign even harmonics!
+		if (mScratchDims.empty()) {
+			const bool oddOnly = (tenneyMetric == 2);
+			int harmFallback = oddOnly ? 3 : 2;
+			const int step = oddOnly ? 2 : 1;
+			while (chosenCount < wantPartials && harmFallback <= 256) {
+				const float lgAbs = std::log2(static_cast<float>(harmFallback));
+				const float lg = subharmonicOnly ? -lgAbs : lgAbs;
+				bool dup = false;
+				for (int j = 0; j < chosenCount; j++) {
+					if (std::fabs(lg - mCachedChosen[j].log2Ratio) < 0.008f) {
+						dup = true;
+						break;
+					}
 				}
+				if (!dup) {
+					const float ratio = subharmonicOnly ? (1.f / static_cast<float>(harmFallback)) : static_cast<float>(harmFallback);
+					mCachedChosen[chosenCount++] = {lg, ratio, lgAbs};
+				}
+				harmFallback += step;
 			}
-			if (!dup) {
-				const float ratio = subharmonicOnly ? (1.f / static_cast<float>(harmFallback)) : static_cast<float>(harmFallback);
-				mCachedChosen[chosenCount++] = {lg, ratio, lgAbs};
-			}
-			harmFallback++;
 		}
 
 		std::sort(mCachedChosen.begin(), mCachedChosen.begin() + chosenCount, [](const PartialCand& a, const PartialCand& b) {

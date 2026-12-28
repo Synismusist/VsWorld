@@ -184,7 +184,8 @@ inline JiPitch makeJiPitch(int64_t num, int64_t den, int eqPrime, bool snap12Tet
 	}
 	else {
 		p.oct = wrapOct(static_cast<float>(std::log2(static_cast<double>(num) / static_cast<double>(den))), eqOct);
-		p.pc12 = (static_cast<int>(std::round((p.oct / eqOct) * 12.f)) % 12 + 12) % 12;
+		const int nSteps = (eqPrime == 3) ? 13 : 12;
+		p.pc12 = (static_cast<int>(std::round((p.oct / eqOct) * static_cast<float>(nSteps))) % nSteps + nSteps) % nSteps;
 	}
 	return p;
 }
@@ -309,23 +310,43 @@ inline int buildStepChordPitches(
 		const int r = ((st.rootIdx % 13) + 13) % 13;
 		const int64_t rN = BP13_NUM[r];
 		const int64_t rD = BP13_DEN[r];
-		// Map chord qualities to authentic Bohlen-Pierce {3, 5, 7} tritave chords
-		static const int bpChords[4][4][2] = {
-			// Otonal 3:5:7:9 -> 1/1, 5/3, 7/3, 9/7
-			{ {1,1}, {5,3}, {7,3}, {9,7} },
-			// Lambda triad+7 -> 1/1, 7/5, 9/5, 25/9
-			{ {1,1}, {7,5}, {9,5}, {25,9} },
-			// Utonal BP -> 1/1, 9/7, 15/7, 7/5
-			{ {1,1}, {9,7}, {15,7}, {7,5} },
-			// Wide BP -> 1/1, 25/21, 5/3, 15/7
-			{ {1,1}, {25,21}, {5,3}, {15,7} }
+		// Authentic, beat-free Bohlen-Pierce {3, 5, 7} consonant triads (all pure subsets of BP Lambda!)
+		// 0: BP Otonal Major  3:5:7   (1/1, 5/3, 7/3) — all intervals >= 435c, zero clusters
+		// 1: BP Wide Dominant 5:7:9   (1/1, 7/5, 9/5) — warm harmonic dominant triad
+		// 2: BP Utonal Minor 15:21:35 (1/1, 7/5, 7/3) — exact utonal mirror of 3:5:7
+		// 3: BP Soft Triad    7:9:15  (1/1, 9/7, 15/7) — pure 5/3 between upper pair
+		static const int bpChords[4][3][2] = {
+			{ {1,1}, {5,3}, {7,3} },
+			{ {1,1}, {7,5}, {9,5} },
+			{ {1,1}, {7,5}, {7,3} },
+			{ {1,1}, {9,7}, {15,7} }
 		};
-		const int bank = st.quality & 3;
+		int bank = 0;
+		switch (st.quality) {
+			case CHORD_MAJ7:
+			case CHORD_MAJ:
+			case CHORD_AUG:
+			case CHORD_7LIM_OTONAL:
+				bank = 0; break;
+			case CHORD_DOM7:
+			case CHORD_DOM7B9:
+			case CHORD_DOM7ALT:
+			case CHORD_SUS4:
+				bank = 1; break;
+			case CHORD_MIN7:
+			case CHORD_MIN:
+			case CHORD_MINMAJ7:
+			case CHORD_7LIM_UTONAL:
+			case CHORD_SUBMINOR:
+				bank = 2; break;
+			default:
+				bank = 3; break;
+		}
 		outRootOct = makeJiPitch(rN, rD, 3, false).oct;
-		for (int i = 0; i < 4; i++) {
+		for (int i = 0; i < 3; i++) {
 			outNotes[i] = makeJiPitch(rN * bpChords[bank][i][0], rD * bpChords[bank][i][1], 3, false);
 		}
-		return 4;
+		return 3;
 	}
 
 	const int r = ((st.rootIdx % 12) + 12) % 12;
@@ -1092,9 +1113,12 @@ inline void solveChordScaleProgression(
 		auto& ss = out.steps[t];
 		if (ss.chordCount <= 0) continue;
 
-		// Bass voice (index 0): root cleanly in [-1.0*eq, 0.0) (C3..B3), never climbing into upper voices
-		float bassBase = ss.chordNotes[0].oct - eq; // strictly in [-eq, 0)
-		if (t > 0 && voiceLead) {
+		// Bass voice (index 0): warm register using exact integer equave shifts (keeps 3:5:7 BP ratios exact!)
+		const bool isTritave = (eq > 1.25f);
+		float bassBase = isTritave
+			? ((ss.chordNotes[0].oct > 0.65f) ? (ss.chordNotes[0].oct - eq) : ss.chordNotes[0].oct)
+			: (ss.chordNotes[0].oct - eq);
+		if (t > 0 && voiceLead && !isTritave) {
 			float altLo = bassBase - eq; // [-2*eq, -eq)
 			if (altLo >= -1.25f * eq && std::fabs(altLo - prevBass) < std::fabs(bassBase - prevBass)) {
 				bassBase = altLo;
@@ -1125,11 +1149,12 @@ inline void solveChordScaleProgression(
 		};
 
 		if (!voiceLead || t == 0) {
-			// Clean open root-position upper voicing above C4 (0.0V) with zero semitone clusters
+			// Clean open root-position upper voicing with zero semitone clusters
 			std::array<float, CS_MAX_CHORD_NOTES> placed{};
-			float curMin = std::max(0.0f, bassBase + 0.55f * eq);
+			float curMin = isTritave ? (bassBase + 0.25f) : std::max(0.0f, bassBase + 0.55f * eq);
 			for (int i = 0; i < uCnt; i++) {
 				float v = uOct[i];
+				while (v >= curMin + eq) v -= eq;
 				while (v < curMin) v += eq;
 				placed[i] = v;
 				curMin = v + 0.14f * eq; // ensure at least ~170c spacing (no b9/m2 cluster!)
@@ -1142,21 +1167,26 @@ inline void solveChordScaleProgression(
 			prevUpperCnt = uCnt;
 		}
 		else {
-			// Search clean sorted inversions in warm mid register [0.0 .. 1.35*eq] minimizing voice motion & avoiding clusters
-			const int maxMask = 1 << uCnt; // each upper note can sit in oct 0 or oct +1 (up to 32 combos!)
+			// Search clean sorted inversions in warm mid register minimizing voice motion & avoiding clusters
+			const int maxMask = 1 << uCnt; // each upper note can sit in two adjacent equaves
 			float bestScore = 1e20f;
 			std::array<float, CS_MAX_CHORD_NOTES> bestPlaced{};
 			for (int i = 0; i < uCnt; i++) bestPlaced[i] = uOct[i];
+			const float maxTopV = isTritave ? 1.55f : (1.45f * eq);
+			const float minGapAboveBass = isTritave ? 0.25f : (0.40f * eq);
+			const float targetCenter = isTritave ? 0.50f : (0.55f * eq);
 
 			for (int m = 0; m < maxMask; m++) {
 				std::array<float, CS_MAX_CHORD_NOTES> cand{};
 				for (int i = 0; i < uCnt; i++) {
-					cand[i] = uOct[i] + (((m >> i) & 1) ? eq : 0.f);
+					float baseU = uOct[i];
+					if (isTritave && baseU > 1.0f) baseU -= eq;
+					cand[i] = baseU + (((m >> i) & 1) ? eq : 0.f);
 				}
 				sortSmall(cand, uCnt);
 
-				// Keep upper structure in comfortable mid register [0.0 .. 1.45*eq] above bass
-				if (cand[0] < bassBase + 0.40f * eq || cand[uCnt - 1] > 1.45f * eq)
+				// Keep upper structure in comfortable mid register above bass
+				if (cand[0] < bassBase + minGapAboveBass || cand[uCnt - 1] > maxTopV)
 					continue;
 
 				// Heavily penalize harsh minor-2nd clusters (< 155 cents) between adjacent upper voices
@@ -1174,9 +1204,9 @@ inline void solveChordScaleProgression(
 					float target = prevUpper[std::min(i, std::max(0, prevUpperCnt - 1))];
 					moveCost += std::fabs(cand[i] - target);
 				}
-				// Gentle center gravity around +0.55*eq (F#4) so chords never drift into stratosphere
+				// Gentle center gravity so chords stay warm and cohesive
 				float center = 0.5f * (cand[0] + cand[uCnt - 1]);
-				float regCost = 0.25f * std::fabs(center - 0.55f * eq);
+				float regCost = 0.25f * std::fabs(center - targetCenter);
 				float spreadCost = 0.12f * (cand[uCnt - 1] - cand[0]);
 
 				float total = moveCost + clusterPen + regCost + spreadCost;
@@ -1188,9 +1218,10 @@ inline void solveChordScaleProgression(
 
 			// Fallback if all masks were filtered by range
 			if (bestScore >= 1e19f) {
-				float curMin = std::max(0.0f, bassBase + 0.50f * eq);
+				float curMin = isTritave ? (bassBase + 0.25f) : std::max(0.0f, bassBase + 0.50f * eq);
 				for (int i = 0; i < uCnt; i++) {
 					float v = uOct[i];
+					while (v >= curMin + eq) v -= eq;
 					while (v < curMin) v += eq;
 					bestPlaced[i] = v;
 					curMin = v + 0.14f * eq;
@@ -1283,10 +1314,10 @@ inline void fillExpanderLatticeForTuning(
 	ub.fill(0);
 
 	if (tuning == TUNING_BP || (tuning == TUNING_FREE_XLIM && tenneyMetric == 2)) {
-		// Bohlen-Pierce {3, 5, 7} tritave lattice
+		// Rich odd-only Bohlen-Pierce {3, 5, 7} tritave lattice (zero even 2:1 harmonics!)
 		h = {{ 3, 5, 7, 11, 13, 17, 19, 2 }};
-		lb = {{ -4, -2, -1, 0, 0, 0, 0, 0 }};
-		ub = {{  4,  2,  1, 0, 0, 0, 0, 0 }};
+		lb = {{ -5, -3, -2, 0, 0, 0, 0, 0 }};
+		ub = {{  5,  3,  2, 0, 0, 0, 0, 0 }};
 		return;
 	}
 
