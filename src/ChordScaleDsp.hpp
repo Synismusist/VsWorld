@@ -669,6 +669,9 @@ inline int generateStepCandidates(
 					addLat(n, d);
 				}
 			}
+			// Extend emergent 3:1 Free X-Limit pool up to 19-limit odd primes
+			addLat(11, 7); addLat(11, 9); addLat(13, 9); addLat(13, 7);
+			addLat(17, 9); addLat(17, 11); addLat(19, 9); addLat(19, 11);
 		}
 		else {
 			for (int e3 = -2; e3 <= 2; e3++) {
@@ -682,7 +685,11 @@ inline int generateStepCandidates(
 					}
 				}
 			}
+			// Extend emergent 2:1 Free X-Limit pool cleanly across 11-, 13-, 17-, and 19-limit primes!
 			addLat(11, 8); addLat(16, 11); addLat(11, 9); addLat(18, 11); addLat(11, 6); addLat(12, 11);
+			addLat(13, 8); addLat(16, 13); addLat(13, 9); addLat(13, 10); addLat(13, 12);
+			addLat(17, 16); addLat(17, 12); addLat(17, 10); addLat(17, 9);
+			addLat(19, 16); addLat(19, 12); addLat(19, 10); addLat(19, 15);
 		}
 
 		// 1. Emergent Chord-Independent Tenney-Ball Parent Scales!
@@ -697,22 +704,26 @@ inline int generateStepCandidates(
 			int sd[4];
 			float basePen;
 		};
-		static const AttractorDef octAttractors[6] = {
+		static const AttractorDef octAttractors[9] = {
 			{ "5-OT",  7, 4, {1, 5, 3, 15}, {1, 4, 2, 8},  0.00f }, // Otonal 5-limit Tenney ball (emerges exact diatonic major!)
 			{ "5-HM",  7, 4, {1, 6, 3, 15}, {1, 5, 2, 8},  0.22f }, // Minor + leading-tone Tenney ball (emerges exact harmonic minor!)
 			{ "7-OT",  7, 4, {1, 5, 3, 7},  {1, 4, 2, 4},  0.14f }, // Septimal otonal Tenney ball
 			{ "7-UT",  7, 4, {1, 7, 3, 7},  {1, 6, 2, 4},  0.18f }, // Septimal subminor/utonal Tenney ball
 			{ "11-NT", 7, 4, {1, 11, 3, 11},{1, 9, 2, 6},  0.20f }, // Undecimal neutral Tenney ball
+			{ "13-OT", 7, 4, {1, 5, 3, 13}, {1, 4, 2, 8},  0.22f }, // Tridecimal 13-limit Tenney ball
+			{ "17-OT", 7, 4, {1, 17, 3, 17},{1, 12, 2, 10},0.26f }, // 17-limit emergent Tenney ball
+			{ "19-OT", 7, 4, {1, 19, 3, 19},{1, 16, 2, 12},0.28f }, // 19-limit emergent Tenney ball
 			{ "RAD",   7, 1, {1, 1, 1, 1},  {1, 1, 1, 1},  0.24f }  // Pure single-center radial Tenney ball
 		};
-		static const AttractorDef triAttractors[3] = {
+		static const AttractorDef triAttractors[4] = {
 			{ "3-OT",  9, 3, {1, 5, 7, 1},  {1, 3, 5, 1},  0.00f }, // Otonal tritave Tenney ball
 			{ "3-UT",  9, 3, {1, 9, 15, 1}, {1, 5, 7, 1},  0.15f }, // Utonal tritave Tenney ball
+			{ "3-19L", 9, 4, {1, 5, 13, 19},{1, 3, 9, 11}, 0.22f }, // 19-limit odd-prime tritave Tenney ball
 			{ "3-RAD", 9, 1, {1, 1, 1, 1},  {1, 1, 1, 1},  0.20f }  // Radial tritave Tenney ball
 		};
 
 		const AttractorDef* attrList = (eqPrime == 3) ? triAttractors : octAttractors;
-		const int attrCnt = (eqPrime == 3) ? 3 : 6;
+		const int attrCnt = (eqPrime == 3) ? 4 : 9;
 		const int numRoots = (eqPrime == 3) ? 13 : 12;
 		const float minStepOct = (eqPrime == 3) ? 0.090f : 0.070f;
 
@@ -1947,11 +1958,18 @@ inline void fillExpanderLatticeForTuning(
 	lb.fill(0);
 	ub.fill(0);
 
-	if (tuning == TUNING_BP || (tuning == TUNING_FREE_XLIM && tenneyMetric == 2)) {
+	if (tuning == TUNING_BP) {
 		// Rich odd-only Bohlen-Pierce {3, 5, 7} tritave lattice (zero even 2:1 harmonics!)
 		h = {{ 3, 5, 7, 11, 13, 17, 19, 2 }};
 		lb = {{ -5, -3, -2, 0, 0, 0, 0, 0 }};
 		ub = {{  5,  3,  2, 0, 0, 0, 0, 0 }};
+		return;
+	}
+	if (tuning == TUNING_FREE_XLIM && tenneyMetric == 2) {
+		// Odd-only 19-limit tritave lattice (all odd primes 3..19 active, zero even 2:1 harmonics!)
+		h = {{ 3, 5, 7, 11, 13, 17, 19, 2 }};
+		lb = {{ -5, -3, -2, 0, 0, 0, 0, 0 }};
+		ub = {{  5,  3,  2, 1, 1, 1, 1, 0 }};
 		return;
 	}
 
@@ -1967,7 +1985,6 @@ inline void fillExpanderLatticeForTuning(
 			ub = {{  5,  2,  1, 1, 0, 0, 0, 0 }};
 			break;
 		case TUNING_11LIM:
-		case TUNING_FREE_XLIM:
 			// Keep higher primes {7, 11} purely otonal (0..1) -> sweet harmonic timbre without 7/11 or 5/11 metallic beats!
 			lb = {{ -5, -2, -1, 0, 0, 0, 0, 0 }};
 			ub = {{  5,  2,  1, 1, 1, 0, 0, 0 }};
@@ -1975,6 +1992,12 @@ inline void fillExpanderLatticeForTuning(
 		case TUNING_13LIM:
 			lb = {{ -5, -2, -1, 0, 0, 0, 0, 0 }};
 			ub = {{  5,  2,  1, 1, 1, 1, 0, 0 }};
+			break;
+		case TUNING_FREE_XLIM:
+			// Full 19-limit emergent lattice: all 8 prime generators {2, 3, 5, 7, 11, 13, 17, 19} active!
+			// Higher primes {7..19} stay purely otonal (0..1) so docked Monzo VCO stays lush & crystal-clear.
+			lb = {{ -5, -2, -1, 0, 0, 0, 0, 0 }};
+			ub = {{  5,  2,  1, 1, 1, 1, 1, 1 }};
 			break;
 		default:
 			lb = {{ -5, -2, -1, 0, 0, 0, 0, 0 }};
