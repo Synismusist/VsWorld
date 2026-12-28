@@ -230,6 +230,7 @@ struct ProgressionStep {
 	bool customRecorded = false;
 	int customCount = 0;
 	std::array<JiPitch, CS_MAX_CHORD_NOTES> customNotes{};
+	char pinnedScale[32]{}; // optional manual scale-pill pin (empty = automatic Viterbi)
 };
 
 struct ScaleCandidate {
@@ -254,6 +255,7 @@ struct SolvedStep {
 	int candCount = 0;
 	std::array<ScaleCandidate, CS_MAX_CANDS> cands{};
 	int chosenIdx = 0;
+	int pinnedIdx = -1;            // >= 0 when user manually pinned a scale pill for this step
 	int changedFromPrev = 0;       // integer delta count (Δ0, Δ1, Δ2...)
 	float edgeCostFromPrev = 0.f;  // Tenney transition cost from prev step
 	uint16_t changedNoteMask = 0;  // bits in chosen scale that changed from prev step
@@ -867,12 +869,17 @@ inline int generateStepCandidates(
 			};
 			for (const auto& mt : microTpls) {
 				if (tuning < mt.minTuning) continue;
+				// Gently favor scale families matching the explicitly selected higher prime limit (11-Limit / 13-Limit)
+				// while staying well below 1.0 so fewer changed tones (Δ) always still wins.
+				float limBonus = 0.f;
+				if (tuning == TUNING_13LIM && mt.minTuning == TUNING_13LIM) limBonus = -0.65f;
+				else if (tuning == TUNING_11LIM && mt.minTuning == TUNING_11LIM) limBonus = -0.25f;
 				for (int k = 0; k < 12; k++) {
 					ScaleCandidate sc;
 					sc.family = FAM_XLIM_MICRO;
 					sc.rootPc = k;
 					sc.noteCount = mt.cnt;
-					sc.nodeCost = mt.pen * (1.f - colorBias * 0.8f);
+					sc.nodeCost = mt.pen * (1.f - colorBias * 0.8f) + limBonus;
 					std::snprintf(sc.name, sizeof(sc.name), "%s %s", ROOT12_NAMES[k], mt.tag);
 					std::snprintf(sc.parentName, sizeof(sc.parentName), "%s %s", ROOT12_NAMES[k], mt.tag);
 					for (int i = 0; i < mt.cnt; i++) {
@@ -973,24 +980,35 @@ inline void solveChordScaleProgression(
 			ss.cands
 		);
 		ss.chosenIdx = 0;
+		ss.pinnedIdx = -1;
+		if (prog[t].pinnedScale[0] != '\0') {
+			for (int k = 0; k < ss.candCount; k++) {
+				if (std::strcmp(ss.cands[k].name, prog[t].pinnedScale) == 0) {
+					ss.pinnedIdx = k;
+					break;
+				}
+			}
+		}
 		ss.changedFromPrev = 0;
 		ss.edgeCostFromPrev = 0.f;
 		ss.changedNoteMask = 0;
 	}
 
-	// 2. Global Viterbi Dynamic Programming (open chain or circular loop)
+	// 2. Global Viterbi Dynamic Programming (open chain or circular loop, honoring manual scale pins)
 	if (length == 1) {
-		out.steps[0].chosenIdx = 0;
-		out.totalTenneyCost = out.steps[0].cands[0].nodeCost;
+		out.steps[0].chosenIdx = (out.steps[0].pinnedIdx >= 0) ? out.steps[0].pinnedIdx : 0;
+		out.totalTenneyCost = out.steps[0].cands[out.steps[0].chosenIdx].nodeCost;
 		out.totalChangedNotes = 0;
 	}
 	else {
 		const int K0 = out.steps[0].candCount;
+		const int pin0 = out.steps[0].pinnedIdx;
 		float bestGlobalCost = 1e30f;
 		std::array<int, CS_MAX_STEPS> bestPath{};
 
-		const int startRuns = loopMode ? K0 : 1;
-		for (int s0 = 0; s0 < startRuns; s0++) {
+		const int s0Begin = (loopMode && pin0 >= 0) ? pin0 : 0;
+		const int s0End = loopMode ? ((pin0 >= 0) ? (pin0 + 1) : K0) : 1;
+		for (int s0 = s0Begin; s0 < s0End; s0++) {
 			std::array<std::array<float, CS_MAX_CANDS>, CS_MAX_STEPS> dp{};
 			std::array<std::array<int, CS_MAX_CANDS>, CS_MAX_STEPS> parent{};
 			for (int t = 0; t < length; t++) {
@@ -1001,6 +1019,9 @@ inline void solveChordScaleProgression(
 			if (loopMode) {
 				dp[0][s0] = out.steps[0].cands[s0].nodeCost;
 			}
+			else if (pin0 >= 0) {
+				dp[0][pin0] = out.steps[0].cands[pin0].nodeCost;
+			}
 			else {
 				for (int i = 0; i < K0; i++) {
 					dp[0][i] = out.steps[0].cands[i].nodeCost;
@@ -1010,7 +1031,10 @@ inline void solveChordScaleProgression(
 			for (int t = 1; t < length; t++) {
 				const int prevK = out.steps[t - 1].candCount;
 				const int curK = out.steps[t].candCount;
-				for (int j = 0; j < curK; j++) {
+				const int curPin = out.steps[t].pinnedIdx;
+				const int jBegin = (curPin >= 0) ? curPin : 0;
+				const int jEnd = (curPin >= 0) ? (curPin + 1) : curK;
+				for (int j = jBegin; j < jEnd; j++) {
 					float bestVal = 1e20f;
 					int bestPrev = 0;
 					for (int i = 0; i < prevK; i++) {
@@ -1036,6 +1060,7 @@ inline void solveChordScaleProgression(
 			float runBest = 1e20f;
 			int runEnd = 0;
 			for (int i = 0; i < lastK; i++) {
+				if (dp[length - 1][i] >= 1e19f) continue;
 				float total = dp[length - 1][i];
 				if (loopMode) {
 					float wrapCost = 0.f;

@@ -83,13 +83,42 @@ struct XLimitChordScales : Module {
 	uint64_t mExpScaleVersion = 1;
 	int mLastExpTuning = -1;
 	int mLastExpMetric = -1;
+	int mLastPubMelCh = -1;
+	std::array<float, PORT_MAX_CHANNELS> mLastPubMelOut{};
 
-	// UI telemetry snapshot
+	// Per-channel melody quantizer cache (avoids recomputing 48kHz on steady pitches)
+	uint64_t mSolveSerial = 1;
+	uint64_t mCachedQuantSolve = 0;
+	int mCachedQuantPlayStep = -1;
+	int mCachedQuantMode = -1;
+	std::array<bool, PORT_MAX_CHANNELS> mCachedMelValid{};
+	std::array<float, PORT_MAX_CHANNELS> mCachedMelIn{};
+	std::array<float, PORT_MAX_CHANNELS> mCachedMelOut{};
+	std::array<int, PORT_MAX_CHANNELS> mCachedMelIdx{};
+
+	// UI telemetry snapshot & thread-safe scale-pill pin queue
 	mutable std::mutex mUiMutex;
 	std::atomic<uint64_t> mUiVersion{0};
 	SolvedProgression mUiSolved{};
+	bool mUiSnapshotDirty = false;
+	std::atomic<bool> mHasPendingPin{false};
+	int mPendingPinStep = -1;
+	char mPendingPinName[32]{};
 	std::atomic<int> mUiActiveMelScaleIdx{-1};
 	std::atomic<float> mUiActiveMelOct{-1.f};
+
+	void requestScalePinToggle(int stepIdx, const char* scaleName) {
+		if (stepIdx < 0 || stepIdx >= CS_MAX_STEPS) return;
+		std::lock_guard<std::mutex> lock(mUiMutex);
+		mPendingPinStep = stepIdx;
+		if (scaleName && scaleName[0] != '\0') {
+			std::snprintf(mPendingPinName, sizeof(mPendingPinName), "%s", scaleName);
+		}
+		else {
+			mPendingPinName[0] = '\0';
+		}
+		mHasPendingPin.store(true, std::memory_order_release);
+	}
 
 	XLimitChordScales() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -191,6 +220,9 @@ struct XLimitChordScales : Module {
 			json_object_set_new(sJ, "root", json_integer(mProg[i].rootIdx));
 			json_object_set_new(sJ, "qual", json_integer(mProg[i].quality));
 			json_object_set_new(sJ, "custom", json_boolean(mProg[i].customRecorded));
+			if (mProg[i].pinnedScale[0] != '\0') {
+				json_object_set_new(sJ, "pinnedScale", json_string(mProg[i].pinnedScale));
+			}
 			if (mProg[i].customRecorded && mProg[i].customCount > 0) {
 				json_t* notesJ = json_array();
 				for (int n = 0; n < mProg[i].customCount; n++) {
@@ -226,6 +258,12 @@ struct XLimitChordScales : Module {
 				if (json_t* rJ = json_object_get(sJ, "root")) mProg[i].rootIdx = clamp(static_cast<int>(json_integer_value(rJ)), 0, 12);
 				if (json_t* qJ = json_object_get(sJ, "qual")) mProg[i].quality = clamp(static_cast<int>(json_integer_value(qJ)), 0, NUM_CHORD_QUALITIES - 1);
 				if (json_t* cJ = json_object_get(sJ, "custom")) mProg[i].customRecorded = json_boolean_value(cJ);
+				mProg[i].pinnedScale[0] = '\0';
+				if (json_t* pJ = json_object_get(sJ, "pinnedScale")) {
+					if (const char* ps = json_string_value(pJ)) {
+						std::snprintf(mProg[i].pinnedScale, sizeof(mProg[i].pinnedScale), "%s", ps);
+					}
+				}
 				mProg[i].customCount = 0;
 				json_t* notesJ = json_object_get(sJ, "notes");
 				if (notesJ && json_is_array(notesJ)) {
@@ -359,6 +397,24 @@ struct XLimitChordScales : Module {
 		const bool voiceLead = (params[VOICE_LEAD_PARAM].getValue() >= 0.5f);
 
 		if (ctrlTick) {
+			// Apply any pending UI scale-pill pin toggle without blocking audio thread
+			if (mHasPendingPin.load(std::memory_order_acquire)) {
+				std::unique_lock<std::mutex> lock(mUiMutex, std::try_to_lock);
+				if (lock.owns_lock()) {
+					if (mPendingPinStep >= 0 && mPendingPinStep < CS_MAX_STEPS) {
+						auto& dst = mProg[mPendingPinStep].pinnedScale;
+						if (mPendingPinName[0] != '\0' && std::strcmp(dst, mPendingPinName) == 0) {
+							dst[0] = '\0'; // clicking already-pinned pill unpins back to automatic Viterbi
+						}
+						else {
+							std::snprintf(dst, sizeof(dst), "%s", mPendingPinName);
+						}
+						mForceResolve.store(true, std::memory_order_release);
+					}
+					mHasPendingPin.store(false, std::memory_order_release);
+				}
+			}
+
 			// Sync Step / Root / Chord editing knobs cleanly without overwriting when switching steps
 			int editStep = clamp(static_cast<int>(std::round(params[STEP_PARAM].getValue())) - 1, 0, len - 1);
 			mEditStep.store(editStep, std::memory_order_relaxed);
@@ -375,11 +431,16 @@ struct XLimitChordScales : Module {
 				mLastEditStep = editStep;
 				mLastRootKnob = r;
 				mLastChordKnob = q;
+				// Instant audition when no Clock is patched: editing a step lets you hear it immediately!
+				if (!inputs[CLK_INPUT].isConnected()) {
+					mPlayStep.store(editStep, std::memory_order_relaxed);
+				}
 			}
 			else if (rootKnob != mLastRootKnob || chordKnob != mLastChordKnob) {
 				mProg[editStep].rootIdx = rootKnob;
 				mProg[editStep].quality = chordKnob;
 				mProg[editStep].customRecorded = false;
+				mProg[editStep].pinnedScale[0] = '\0';
 				mLastRootKnob = rootKnob;
 				mLastChordKnob = chordKnob;
 				mForceResolve.store(true, std::memory_order_release);
@@ -415,16 +476,22 @@ struct XLimitChordScales : Module {
 				mLastAllowMelMin = allowMel;
 				mLastAllowHarmMin = allowHarm;
 				mLastAllowSym = allowSym;
+				mSolveSerial++;
+				mUiSnapshotDirty = true;
+			}
 
-				{
-					std::lock_guard<std::mutex> lock(mUiMutex);
+			// Non-blocking try_lock snapshot publish so audio thread never stalls on UI drawing
+			if (mUiSnapshotDirty) {
+				std::unique_lock<std::mutex> lock(mUiMutex, std::try_to_lock);
+				if (lock.owns_lock()) {
 					mUiSolved = mSolved;
+					mUiSnapshotDirty = false;
+					mUiVersion.fetch_add(1, std::memory_order_release);
 				}
-				mUiVersion.fetch_add(1, std::memory_order_release);
 			}
 		}
 
-		// Step transport (Reset or Clock)
+		// Step transport (Reset or Clock; when Clock disconnected, follow Edit Step for instant audition)
 		int playStep = clamp(mPlayStep.load(std::memory_order_relaxed), 0, len - 1);
 		bool stepChanged = false;
 
@@ -448,20 +515,45 @@ struct XLimitChordScales : Module {
 			outputs[CHORD_OUTPUT].setVoltage(ss.voicedVolts[i], i);
 		}
 
-		// 2. Melody Out (polyphonic chord-scale quantizer)
-		const int melCh = inputs[MELODY_INPUT].isConnected() ? std::max(1, inputs[MELODY_INPUT].getChannels()) : 1;
+		// 2. Melody Out (polyphonic chord-scale quantizer with per-channel steady-voltage cache)
+		const bool melConnected = inputs[MELODY_INPUT].isConnected();
+		const int melCh = melConnected ? std::max(1, inputs[MELODY_INPUT].getChannels()) : 1;
 		outputs[MELODY_OUTPUT].setChannels(melCh);
+
+		if (playStep != mCachedQuantPlayStep || quantMode != mCachedQuantMode || mSolveSerial != mCachedQuantSolve) {
+			mCachedMelValid.fill(false);
+			mCachedQuantPlayStep = playStep;
+			mCachedQuantMode = quantMode;
+			mCachedQuantSolve = mSolveSerial;
+		}
+
 		std::array<float, PORT_MAX_CHANNELS> melOut{};
 		int firstMelScaleIdx = -1;
 		float firstMelOct = -1.f;
+		bool melChanged = (melCh != mLastPubMelCh);
 
 		for (int c = 0; c < melCh; c++) {
-			const float vin = inputs[MELODY_INPUT].isConnected() ? inputs[MELODY_INPUT].getVoltage(c) : ss.rootOct;
-			int sIdx = -1;
-			const float qv = quantizeToChordScale(vin, activeScale, quantMode, mSolved.equaveOct, sIdx);
+			const float vin = melConnected ? inputs[MELODY_INPUT].getVoltage(c) : ss.rootOct;
+			float qv;
+			int sIdx;
+			if (mCachedMelValid[c] && vin == mCachedMelIn[c]) {
+				qv = mCachedMelOut[c];
+				sIdx = mCachedMelIdx[c];
+			}
+			else {
+				sIdx = -1;
+				qv = quantizeToChordScale(vin, activeScale, quantMode, mSolved.equaveOct, sIdx);
+				mCachedMelIn[c] = vin;
+				mCachedMelOut[c] = qv;
+				mCachedMelIdx[c] = sIdx;
+				mCachedMelValid[c] = true;
+			}
 			melOut[c] = qv;
 			outputs[MELODY_OUTPUT].setVoltage(qv, c);
-			if (c == 0 && inputs[MELODY_INPUT].isConnected()) {
+			if (!melChanged && std::fabs(qv - mLastPubMelOut[c]) > 1e-5f) {
+				melChanged = true;
+			}
+			if (c == 0 && melConnected) {
 				firstMelScaleIdx = sIdx;
 				firstMelOct = wrapOct(qv, mSolved.equaveOct);
 			}
@@ -471,9 +563,13 @@ struct XLimitChordScales : Module {
 			mUiActiveMelOct.store(firstMelOct, std::memory_order_relaxed);
 		}
 
-		// 3. Publish Expander messages on both sides for X-Limit Monzo VCO
-		if (ctrlTick || stepChanged) {
+		// 3. Publish Expander messages on both sides for X-Limit Monzo VCO (0-sample latency on melody/step changes!)
+		if (ctrlTick || stepChanged || melChanged) {
 			publishExpanders(tuning, tenneyMetric, ss, melCh, melOut, false, 0xFFFFu);
+			mLastPubMelCh = melCh;
+			for (int c = 0; c < melCh; c++) {
+				mLastPubMelOut[c] = melOut[c];
+			}
 		}
 	}
 };
@@ -797,12 +893,30 @@ struct ChordGraphContent : Widget {
 					}
 					nvgFill(args.vg);
 
-					nvgStrokeColor(args.vg, isPlayWin
-						? nvgRGBA(255, 208, 82, 248)
-						: (isWin ? nvgRGBA(115, 250, 195, 235)
-							: (mIsDark ? nvgRGBA(175, 110, 240, 110) : nvgRGBA(145, 185, 235, 110))));
-					nvgStrokeWidth(args.vg, isWin ? 1.25f : 0.75f);
+					const bool isPinnedWin = isWin && (ss.pinnedIdx >= 0) && (visCandIdx[t][k] == ss.pinnedIdx);
+					nvgStrokeColor(args.vg, isPinnedWin
+						? nvgRGBA(120, 225, 255, 255)
+						: (isPlayWin
+							? nvgRGBA(255, 208, 82, 248)
+							: (isWin ? nvgRGBA(115, 250, 195, 235)
+								: (mIsDark ? nvgRGBA(175, 110, 240, 110) : nvgRGBA(145, 185, 235, 110)))));
+					nvgStrokeWidth(args.vg, isPinnedWin ? 1.55f : (isWin ? 1.25f : 0.75f));
 					nvgStroke(args.vg);
+
+					// Subtle cyan diamond pin indicator on the left side of a manually pinned scale pill
+					if (isPinnedWin) {
+						const float dx = x0 + mm2px(1.65f);
+						const float dy = pt.y;
+						const float dr = mm2px(0.82f);
+						nvgBeginPath(args.vg);
+						nvgMoveTo(args.vg, dx, dy - dr);
+						nvgLineTo(args.vg, dx + dr, dy);
+						nvgLineTo(args.vg, dx, dy + dr);
+						nvgLineTo(args.vg, dx - dr, dy);
+						nvgClosePath(args.vg);
+						nvgFillColor(args.vg, nvgRGBA(120, 235, 255, 255));
+						nvgFill(args.vg);
+					}
 
 					if (font) {
 						char lbl[32];
@@ -948,9 +1062,16 @@ struct ChordGraphDisplay : Widget {
 
 	void onButton(const event::Button& e) override {
 		if (mModule && e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
-			const int L = std::max(1, std::min(mContent->mSolved.length, CS_MAX_STEPS));
-			const float padX = mm2px((mContent->mSolved.loopMode && L >= 2) ? 5.2f : 3.6f);
+			const auto& solved = mContent->mSolved;
+			const int L = std::max(1, std::min(solved.length, CS_MAX_STEPS));
+			const bool showLoop = solved.loopMode && (L >= 2);
+			const float padX = mm2px(showLoop ? 5.2f : 3.6f);
+			const float topY = mm2px(9.0f);
+			const float botY = showLoop ? (box.size.y - mm2px(12.0f)) : (box.size.y - mm2px(8.0f));
 			const float plotW = box.size.x - 2.f * padX;
+			const float plotH = botY - topY;
+			const float colW = plotW / static_cast<float>(L);
+
 			if (e.pos.x >= padX && e.pos.x <= box.size.x - padX) {
 				int col = clamp(static_cast<int>(std::floor(((e.pos.x - padX) / plotW) * static_cast<float>(L))), 0, L - 1);
 				if ((e.mods & GLFW_MOD_SHIFT) != 0) {
@@ -959,6 +1080,31 @@ struct ChordGraphDisplay : Widget {
 				else {
 					mModule->params[XLimitChordScales::STEP_PARAM].setValue(static_cast<float>(col + 1));
 					mModule->mEditStep.store(col, std::memory_order_relaxed);
+					if (!mModule->inputs[XLimitChordScales::CLK_INPUT].isConnected()) {
+						mModule->mPlayStep.store(col, std::memory_order_relaxed);
+					}
+
+					// Direct scale-pill hit test: clicking a candidate pill pins/unpins that scale for Viterbi!
+					const auto& ss = solved.steps[col];
+					static constexpr int MAX_VIS = 6;
+					const int kCnt = std::min(ss.candCount, MAX_VIS);
+					const bool drawPills = (L <= 10);
+					const float pillW = drawPills ? std::min(mm2px(26.0f), colW * 0.74f) : mm2px(4.8f);
+					const float pillH = mm2px(L <= 6 ? 5.6f : 4.8f);
+					const float cx = padX + (static_cast<float>(col) + 0.5f) * colW;
+
+					if (kCnt > 0 && std::fabs(e.pos.x - cx) <= pillW * 0.5f + mm2px(0.6f)) {
+						for (int k = 0; k < kCnt; k++) {
+							const float frac = (kCnt == 1) ? 0.5f : (static_cast<float>(k) / static_cast<float>(kCnt - 1));
+							const float py = topY + mm2px(3.5f) + frac * (plotH - mm2px(7.0f));
+							if (std::fabs(e.pos.y - py) <= pillH * 0.5f + mm2px(0.5f)) {
+								int candIdx = (ss.chosenIdx >= kCnt && k == kCnt - 1) ? ss.chosenIdx : k;
+								candIdx = clamp(candIdx, 0, ss.candCount - 1);
+								mModule->requestScalePinToggle(col, ss.cands[candIdx].name);
+								break;
+							}
+						}
+					}
 				}
 				e.consume(this);
 				return;

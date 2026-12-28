@@ -189,6 +189,17 @@ struct XLimitMonzoVCO : Module {
 	bool mUiExpanderUseMelody = false;
 	int mUiTenneyMetric = 0;
 	int mUiLatticeMode = LATTICE_OVERTONE;
+	bool mUiSnapshotDirty = false;
+	bool mPendingUiLatticeChanged = false;
+	int mPendingUiMetric = 0;
+	int mPendingUiLatticeMode = LATTICE_OVERTONE;
+	bool mPendingUiLinked = false;
+	uint8_t mPendingUiLinkSourceType = 0;
+	bool mPendingUiExpanderUseMelody = false;
+	std::array<int, NUM_GENS> mPendingDispH{{ 2, 3, 5, 7, 11, 13, 17, 19 }};
+	std::array<int, NUM_GENS> mPendingDispS{{ 1, 1, 1, 1, 1, 1, 1, 1 }};
+	std::array<int, NUM_GENS> mPendingDispLB{{ 0, 0, 0, 0, 0, 0, 0, 0 }};
+	std::array<int, NUM_GENS> mPendingDispUB{{ 4, 2, 1, 0, 0, 0, 0, 0 }};
 	std::array<int, NUM_GENS> mUiDispH{{ 2, 3, 5, 7, 11, 13, 17, 19 }};
 	std::array<int, NUM_GENS> mUiDispS{{ 1, 1, 1, 1, 1, 1, 1, 1 }};
 	std::array<int, NUM_GENS> mUiDispLB{{ 0, 0, 0, 0, 0, 0, 0, 0 }};
@@ -541,8 +552,9 @@ struct XLimitMonzoVCO : Module {
 			mActiveRatios[k] = mCachedChosen[k].ratio;
 			mFreqOrder[k] = static_cast<uint8_t>(k);
 		}
+		// Keep fading-out partials (k >= chosenCount) at their current smoothed ratio so they fade out cleanly without pitch-gliding!
 		for (int k = chosenCount; k < MAX_PARTIALS; k++) {
-			mActiveRatios[k] = static_cast<float>(k + 1);
+			mActiveRatios[k] = (mSmoothedRatios[k] > 1e-4f) ? mSmoothedRatios[k] : static_cast<float>(k + 1);
 			mFreqOrder[k] = static_cast<uint8_t>(k);
 		}
 		// Keep partial indices sorted strictly ascending by ratio for O(P) two-pointer De-Rough scans
@@ -820,14 +832,39 @@ struct XLimitMonzoVCO : Module {
 			|| (std::fabs(tilt - mLastTilt) > 1e-3f)
 			|| (std::fabs(tenneyBias - mLastTenneyBias) > 1e-3f);
 
-		if (!ampsChanged && !linkHeaderChanged)
+		auto tryFlushUiSnapshot = [&]() {
+			if (!mUiSnapshotDirty) return;
+			std::unique_lock<std::mutex> lock(mUiMutex, std::try_to_lock);
+			if (!lock.owns_lock()) return;
+			mUiRatios = mActiveRatios;
+			mUiAmps = mActiveAmps;
+			mUiNumPartials = mNumPartials;
+			mUiLinked = mPendingUiLinked;
+			mUiLinkSourceType = mPendingUiLinkSourceType;
+			mUiExpanderUseMelody = mPendingUiExpanderUseMelody;
+			if (mPendingUiLatticeChanged) {
+				mUiTenneyMetric = mPendingUiMetric;
+				mUiLatticeMode = mPendingUiLatticeMode;
+				mUiDispH = mPendingDispH;
+				mUiDispS = mPendingDispS;
+				mUiDispLB = mPendingDispLB;
+				mUiDispUB = mPendingDispUB;
+				mPendingUiLatticeChanged = false;
+			}
+			mUiSnapshotDirty = false;
+			mUiVersion.fetch_add(1, std::memory_order_release);
+		};
+
+		if (!ampsChanged && !linkHeaderChanged) {
+			tryFlushUiSnapshot();
 			return;
+		}
 
 		std::array<int, NUM_GENS> dispH = curH;
 		std::array<int, NUM_GENS> dispS = curS;
 		std::array<int, NUM_GENS> dispLB{};
 		std::array<int, NUM_GENS> dispUB{};
-		int activeMetric = mUiTenneyMetric;
+		int activeMetric = mPendingUiMetric;
 
 		if (latticeChanged) {
 			if (linked) {
@@ -858,14 +895,26 @@ struct XLimitMonzoVCO : Module {
 						dispUB[i] = curD[i];
 					}
 				}
-				bool has2 = false, has3 = false;
+				// Auto-detect equave prime cleanly from pure integer prime generators (p/1 or 1/p),
+				// supporting 2:1, 3:1, 5:1, 7:1, 11:1, 13:1, 17:1, 19:1 without misclassifying 3/2 as 2:1!
+				static constexpr int eqPrimes[8] = { 2, 3, 5, 7, 11, 13, 17, 19 };
+				static constexpr int eqMetrics[8] = { 0, 2, 3, 4, 5, 6, 7, 8 };
+				activeMetric = 0;
+				int bestPrime = 999999;
 				for (int i = 0; i < NUM_GENS; i++) {
-					if (curD[i] > 0) {
-						if ((curH[i] % 2 == 0) || (curS[i] % 2 == 0)) has2 = true;
-						if ((curH[i] % 3 == 0) || (curS[i] % 3 == 0)) has3 = true;
+					if (curD[i] <= 0) continue;
+					int a = curH[i], b = curS[i];
+					int g = a, t = b;
+					while (t != 0) { int r = g % t; g = t; t = r; }
+					if (g > 1) { a /= g; b /= g; }
+					int p = (b == 1) ? a : ((a == 1) ? b : 0);
+					for (int k = 0; k < 8; k++) {
+						if (p == eqPrimes[k] && p < bestPrime) {
+							bestPrime = p;
+							activeMetric = eqMetrics[k];
+						}
 					}
 				}
-				activeMetric = (!has2 && has3) ? 2 : 0;
 				buildMonzoLattice(curH.data(), curS.data(), lb.data(), ub.data(),
 					NUM_GENS, latticeMode, activeMetric, wantPartials, spread);
 			}
@@ -874,24 +923,20 @@ struct XLimitMonzoVCO : Module {
 		recomputeMonzoAmps(tilt, tenneyBias);
 		mSpectrumSettled = false;
 
-		{
-			std::lock_guard<std::mutex> lock(mUiMutex);
-			mUiRatios = mActiveRatios;
-			mUiAmps = mActiveAmps;
-			mUiNumPartials = mNumPartials;
-			mUiLinked = linked;
-			mUiLinkSourceType = expSrcType;
-			mUiExpanderUseMelody = useExpMelody;
-			if (latticeChanged) {
-				mUiTenneyMetric = activeMetric;
-				mUiLatticeMode = latticeMode;
-				mUiDispH = dispH;
-				mUiDispS = dispS;
-				mUiDispLB = dispLB;
-				mUiDispUB = dispUB;
-			}
+		mPendingUiLinked = linked;
+		mPendingUiLinkSourceType = expSrcType;
+		mPendingUiExpanderUseMelody = useExpMelody;
+		if (latticeChanged) {
+			mPendingUiLatticeChanged = true;
+			mPendingUiMetric = activeMetric;
+			mPendingUiLatticeMode = latticeMode;
+			mPendingDispH = dispH;
+			mPendingDispS = dispS;
+			mPendingDispLB = dispLB;
+			mPendingDispUB = dispUB;
 		}
-		mUiVersion.fetch_add(1, std::memory_order_release);
+		mUiSnapshotDirty = true;
+		tryFlushUiSnapshot();
 
 		mInit = true;
 		mLastLinked = linked;
@@ -1445,15 +1490,18 @@ struct MonzoOledDisplay : Widget {
 		if (mModule) {
 			const uint64_t ver = mModule->mUiVersion.load(std::memory_order_acquire);
 			if (!mInit || ver != mLastVersion) {
-				std::lock_guard<std::mutex> lock(mModule->mUiMutex);
-				mContent->mRatios = mModule->mUiRatios;
-				mContent->mAmps = mModule->mUiAmps;
-				mContent->mNumPartials = mModule->mUiNumPartials;
-				mContent->mLinked = mModule->mUiLinked;
-				mContent->mLinkSourceType = mModule->mUiLinkSourceType;
-				mContent->mExpanderUseMelody = mModule->mUiExpanderUseMelody;
-				mContent->mTenneyMetric = mModule->mUiTenneyMetric;
-				mContent->mLatticeMode = mModule->mUiLatticeMode;
+				{
+					std::lock_guard<std::mutex> lock(mModule->mUiMutex);
+					mContent->mRatios = mModule->mUiRatios;
+					mContent->mAmps = mModule->mUiAmps;
+					mContent->mNumPartials = mModule->mUiNumPartials;
+					mContent->mLinked = mModule->mUiLinked;
+					mContent->mLinkSourceType = mModule->mUiLinkSourceType;
+					mContent->mExpanderUseMelody = mModule->mUiExpanderUseMelody;
+					mContent->mTenneyMetric = mModule->mUiTenneyMetric;
+					mContent->mLatticeMode = mModule->mUiLatticeMode;
+				}
+				// Compute Sethares dissonance curve strictly OUTSIDE mUiMutex so audio thread never stalls!
 				const int eqPrime = ignoredPrimeForTenneyMetric(mContent->mTenneyMetric);
 				const float spanOct = std::log2(static_cast<float>((eqPrime >= 2) ? eqPrime : 2));
 				const float refF0 = (mContent->mLatticeMode == XLimitMonzoVCO::LATTICE_SUBHARMONIC) ? 523.2511f : 261.6256f;
