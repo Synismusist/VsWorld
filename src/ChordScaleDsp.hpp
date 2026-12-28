@@ -43,7 +43,9 @@ enum PlayDirection {
 	DIR_PENDULUM = 2,
 	DIR_RANDOM = 3,
 	DIR_DRUNK = 4,
-	NUM_PLAY_DIRS = 5
+	DIR_TIDE = 5,
+	DIR_GRAVITY = 6,
+	NUM_PLAY_DIRS = 7
 };
 
 enum StageMode {
@@ -76,6 +78,12 @@ enum MelClockMode {
 
 static constexpr int NUM_POLY_PRESETS = 9;
 static constexpr int POLY_LEN_PRESETS[NUM_POLY_PRESETS] = {0, 3, 5, 7, 8, 9, 11, 13, 16};
+
+static constexpr int NUM_SLIDE_PRESETS = 4;
+static constexpr float SLIDE_TIME_SEC[NUM_SLIDE_PRESETS] = {0.f, 0.035f, 0.085f, 0.180f};
+
+static constexpr int NUM_RATCHET_PRESETS = 4;
+static constexpr float RATCHET_PROB_PRESETS[NUM_RATCHET_PRESETS] = {0.f, 0.20f, 0.45f, 0.75f};
 
 enum ChordQuality {
 	CHORD_MAJ7 = 0,
@@ -622,7 +630,9 @@ inline int generateStepCandidates(
 				sc.family = FAM_BP_TRITAVE;
 				sc.rootPc = k;
 				sc.noteCount = bpTpls[t].cnt;
-				sc.nodeCost = bpTpls[t].pen * (1.f - colorBias * 0.7f);
+				sc.nodeCost = (t == 0)
+					? std::max(0.f, (colorBias - 0.50f) * 0.85f)
+					: (bpTpls[t].pen * std::max(0.f, 1.15f - colorBias * 1.15f));
 				std::snprintf(sc.name, sizeof(sc.name), "%s %s", BP13_NAMES[k], bpTpls[t].name);
 				std::snprintf(sc.parentName, sizeof(sc.parentName), "%s BP", BP13_NAMES[k]);
 				for (int i = 0; i < sc.noteCount; i++) {
@@ -759,7 +769,9 @@ inline int generateStepCandidates(
 				sc.family = FAM_FREE_LATTICE;
 				sc.rootPc = k % 12;
 				sc.noteCount = baseCnt;
-				sc.nodeCost = ad.basePen * (1.f - colorBias * 0.7f);
+				sc.nodeCost = (ad.basePen <= 1e-4f)
+					? std::max(0.f, (colorBias - 0.50f) * 0.90f)
+					: (ad.basePen * std::max(0.f, 1.15f - colorBias * 1.15f));
 				std::snprintf(sc.name, sizeof(sc.name), "XLIM %s %s", rName, ad.tag);
 				std::snprintf(sc.parentName, sizeof(sc.parentName), "%s %s", rName, ad.tag);
 				for (int i = 0; i < baseCnt; i++) {
@@ -885,7 +897,9 @@ inline int generateStepCandidates(
 				sc.family = def.family;
 				sc.rootPc = chordRootPc;
 				sc.noteCount = def.cnt;
-				sc.nodeCost = def.basePen * (1.f - colorBias * 0.75f);
+				sc.nodeCost = (def.family == FAM_DIATONIC)
+					? std::max(0.f, (colorBias - 0.50f) * 1.30f)
+					: (def.basePen * std::max(0.f, 1.15f - colorBias * 1.15f));
 
 				int modeDegree = -1;
 				for (int i = 0; i < def.cnt; i++) {
@@ -931,7 +945,7 @@ inline int generateStepCandidates(
 					sc.family = FAM_XLIM_MICRO;
 					sc.rootPc = k;
 					sc.noteCount = mt.cnt;
-					sc.nodeCost = mt.pen * (1.f - colorBias * 0.8f) + limBonus;
+					sc.nodeCost = mt.pen * std::max(0.f, 1.15f - colorBias * 1.15f) + limBonus;
 					std::snprintf(sc.name, sizeof(sc.name), "%s %s", ROOT12_NAMES[k], mt.tag);
 					std::snprintf(sc.parentName, sizeof(sc.parentName), "%s %s", ROOT12_NAMES[k], mt.tag);
 					for (int i = 0; i < mt.cnt; i++) {
@@ -1392,8 +1406,9 @@ inline float csHash01(uint32_t seed, uint32_t a, uint32_t b, uint32_t c) {
 	return static_cast<float>(csMixHash(seed, a, b, c) & 0x00FFFFFFu) * (1.f / 16777216.f);
 }
 
-// Harmonic Scale Wander: probabilistically explores Tenney-nearby alternative scales
-// in the candidate graph as wander rises from 0..1 (deterministic for a given seed & cycle).
+// Harmonic Scale Wander: probabilistically explores Tenney-smooth modal neighbors
+// (scoring BOTH incoming prevScale and outgoing nextScale transitions, and strongly
+// favoring low-nodeCost consonant scales so Wander never jars into clashing exotic modes).
 inline int pickWanderedScaleIdx(
 	const SolvedStep& step,
 	const ScaleCandidate& prevScale,
@@ -1402,37 +1417,67 @@ inline int pickWanderedScaleIdx(
 	float eqOct,
 	uint32_t seed,
 	uint32_t cycle,
-	int stepIdx
+	int stepIdx,
+	const ScaleCandidate* nextScale = nullptr
 ) {
+	const int safeChosen = std::max(0, std::min(step.chosenIdx, std::max(0, step.candCount - 1)));
 	if (step.pinnedIdx >= 0 || wander <= 0.015f || step.candCount <= 1) {
-		return std::max(0, std::min(step.chosenIdx, std::max(0, step.candCount - 1)));
+		return safeChosen;
 	}
 	const int maxK = std::min(step.candCount, 6); // stay within visible graph pills so wander is always visible!
-	// Probability of even deviating from the Viterbi optimal scale scales smoothly with wander^1.2
+	// Smooth deviation probability: even at 100% Wander, keep ~28% anchored on the Viterbi home path
 	const float devRoll = csHash01(seed, cycle, static_cast<uint32_t>(stepIdx), 0x1337u);
-	if (devRoll > wander * 0.88f) {
-		return std::max(0, std::min(step.chosenIdx, step.candCount - 1));
+	if (devRoll > wander * 0.72f) {
+		return safeChosen;
 	}
 
-	// Score candidates by Tenney transition smoothness from previous scale (softmax weighted by wander temperature)
-	const float temp = 0.55f + 2.8f * wander;
+	auto evalPathCost = [&](int k) -> float {
+		float inCost = 0.f;
+		int inChg = 0;
+		uint16_t inMask = 0;
+		computeScaleTransition(prevScale, step.cands[k], tenneyMetric, eqOct, inCost, inChg, inMask);
+		float outCost = 0.f;
+		if (nextScale && nextScale->noteCount > 0) {
+			int outChg = 0;
+			uint16_t outMask = 0;
+			computeScaleTransition(step.cands[k], *nextScale, tenneyMetric, eqOct, outCost, outChg, outMask);
+		}
+		// Weight nodeCost so consonant diatonic/X-limit modes stay strongly preferred over harsh altered modes
+		return inCost + 0.75f * outCost + 2.2f * step.cands[k].nodeCost;
+	};
+
+	const float baseCost = evalPathCost(safeChosen);
+	// Strict Tenney detour budget: only explore genuine nearby modal neighbors
+	const float maxDetour = 1.15f + 2.45f * wander;
+	// Tight musical softmax temperature (prevents uniform random picks across dissonant candidates)
+	const float temp = 0.28f + 0.62f * wander;
 	float weights[6]{};
 	float sumW = 0.f;
 	for (int k = 0; k < maxK; k++) {
-		float eCost = 0.f;
-		int chg = 0;
-		uint16_t mask = 0;
-		computeScaleTransition(prevScale, step.cands[k], tenneyMetric, eqOct, eCost, chg, mask);
-		float totalCost = eCost + step.cands[k].nodeCost;
-		if (k == step.chosenIdx) {
-			totalCost *= (1.f - 0.35f * (1.f - wander));
+		float detour = std::max(0.f, evalPathCost(k) - baseCost);
+		if (k != safeChosen && detour > maxDetour) {
+			weights[k] = 0.f;
+			continue;
 		}
-		float w = std::exp(-totalCost / temp);
+		// Penalize candidates that change too many pitches at once compared to the Viterbi winner
+		if (k != safeChosen) {
+			float diffCost = 0.f;
+			int diffNotes = 0;
+			uint16_t diffMask = 0;
+			computeScaleTransition(step.cands[safeChosen], step.cands[k], tenneyMetric, eqOct, diffCost, diffNotes, diffMask);
+			if (diffNotes > (wander < 0.65f ? 1 : 2)) {
+				detour += 1.4f * static_cast<float>(diffNotes - 1);
+			}
+		}
+		float w = std::exp(-detour / temp);
+		if (k == safeChosen) {
+			w *= (1.35f - 0.55f * wander);
+		}
 		weights[k] = w;
 		sumW += w;
 	}
 	if (sumW <= 1e-9f) {
-		return step.chosenIdx;
+		return safeChosen;
 	}
 	float r = csHash01(seed, cycle, static_cast<uint32_t>(stepIdx), 0x42A1u) * sumW;
 	for (int k = 0; k < maxK; k++) {
@@ -1441,11 +1486,11 @@ inline int pickWanderedScaleIdx(
 			return k;
 		}
 	}
-	return step.chosenIdx;
+	return safeChosen;
 }
 
-// Voicing Wander: gently shifts one upper chord voice by ±1 equave at higher wander,
-// keeping the chord cluster-free and harmonically pure.
+// Voicing Wander: creates warm, resonant Drop-2 / open-10th chord spreads at higher Wander
+// without muddy bass inversions, shrill upper spikes, or cluster rubs.
 inline void applyVoicingWander(
 	const SolvedStep& step,
 	float wander,
@@ -1456,27 +1501,51 @@ inline void applyVoicingWander(
 	std::array<float, CS_MAX_CHORD_NOTES>& outVolts
 ) {
 	outVolts = step.voicedVolts;
-	if (wander < 0.22f || step.chordCount < 3) {
+	if (wander < 0.20f || step.chordCount < 3) {
 		return;
 	}
 	const float roll = csHash01(seed, cycle, static_cast<uint32_t>(stepIdx), 0x91C3u);
-	if (roll > (wander - 0.18f) * 0.85f) {
+	if (roll > (wander - 0.18f) * 0.58f) {
 		return;
 	}
-	const int uCnt = step.chordCount - 1;
-	const int pick = 1 + static_cast<int>(csMixHash(seed, cycle, static_cast<uint32_t>(stepIdx), 0x55AAu) % static_cast<uint32_t>(uCnt));
-	const float dir = (csHash01(seed, cycle, static_cast<uint32_t>(stepIdx), 0x77BBu) < 0.5f) ? eqOct : -eqOct;
-	const float cand = outVolts[pick] + dir;
-	// Keep shifted voice warm and cluster-free relative to all other voices
-	if (cand < outVolts[0] + 0.25f || cand > 1.65f) {
-		return;
-	}
-	for (int i = 0; i < step.chordCount; i++) {
-		if (i != pick && std::fabs(cand - outVolts[i]) < 0.14f * eqOct) {
+
+	const bool isTritave = (eqOct > 1.25f);
+	const float minAboveRoot = 0.42f * eqOct; // keep bass open (no muddy low-register minor 3rd/2nd clusters!)
+	const float maxTop = outVolts[0] + (isTritave ? (1.18f * eqOct) : (1.42f * eqOct));
+	const float minGap = 0.18f * eqOct; // clean acoustic separation between every chord voice
+
+	auto fitsCleanly = [&](int pick, float cand) -> bool {
+		if (cand < outVolts[0] + minAboveRoot || cand > maxTop) return false;
+		for (int i = 0; i < step.chordCount; i++) {
+			if (i != pick && std::fabs(cand - outVolts[i]) < minGap) return false;
+		}
+		return true;
+	};
+
+	const float styleRoll = csHash01(seed, cycle, static_cast<uint32_t>(stepIdx), 0x77BBu);
+	if (styleRoll < 0.75f) {
+		// Preferred: warm open Drop-2 spread (lift 2nd voice — typically the 3rd — up an equave to a resonant 10th)
+		const float cand1 = outVolts[1] + eqOct;
+		if (fitsCleanly(1, cand1)) {
+			outVolts[1] = cand1;
 			return;
 		}
+		// Fallback: lift 3rd voice (typically the 5th) if 2nd voice would exceed warm ceiling
+		if (step.chordCount >= 3) {
+			const float cand2 = outVolts[2] + eqOct;
+			if (fitsCleanly(2, cand2)) {
+				outVolts[2] = cand2;
+			}
+		}
 	}
-	outVolts[pick] = cand;
+	else if (step.chordCount >= 4) {
+		// Secondary: gentle compact inversion (bring top voice down an equave only if bass stays wide & clear)
+		const int topIdx = step.chordCount - 1;
+		const float candTop = outVolts[topIdx] - eqOct;
+		if (fitsCleanly(topIdx, candTop)) {
+			outVolts[topIdx] = candTop;
+		}
+	}
 }
 
 // Seeded Generative Melody Engine (runs automatically when Melody In is disconnected!).
@@ -1535,11 +1604,12 @@ inline float generateSeededMelodyNote(
 	outShouldTrigger = true;
 
 	// Build candidate scale degrees biased by harmonic tier:
-	// low Wander -> chord tones; mid Wander -> non-avoid consonant scale tones; high Wander -> all scale tones
+	// low Wander -> pure chord tones; mid/high Wander -> lush non-avoid color extensions (9th, 6th/13th, #11th).
+	// Avoid notes (minor-second rubs against the chord) ALWAYS stay excluded unless no other notes exist.
 	const float tierRoll = csHash01(seed, cycle, static_cast<uint32_t>(stepIdx * 16 + subdivIdx), 0xB22Du);
-	const bool preferChordTone = (subdivIdx == 0 && tierRoll < (0.85f - 0.42f * wander))
-		|| (tierRoll < (0.76f - 0.58f * wander));
-	const bool avoidAvoids = (wander < 0.78f);
+	const bool preferChordTone = (subdivIdx == 0 && tierRoll < (0.82f - 0.28f * wander))
+		|| (tierRoll < (0.72f - 0.44f * wander));
+	const bool avoidAvoids = true;
 
 	int pool[CS_MAX_SCALE_NOTES]{};
 	int poolCnt = 0;
@@ -1560,9 +1630,9 @@ inline float generateSeededMelodyNote(
 	}
 
 	// Score every candidate by:
-	// 1) Continuous melodic contour proximity (closest equave copy to prevV -> zero wild 1902c BP leaps!)
-	// 2) Tenney consonance against the active chord tones (keeps 7/11/13-Limit, BP & Free X-Limit sweet & musical!)
-	const float stepSpreadOct = (0.34f + 0.44f * wander) * eqOct;
+	// 1) Continuous melodic contour proximity (closest equave copy to prevV -> zero wild leaps!)
+	// 2) Tenney consonance against the active chord tones (keeps all tuning systems sweet & musical at every Wander level!)
+	const float stepSpreadOct = (0.28f + 0.20f * wander) * eqOct;
 	float weights[CS_MAX_SCALE_NOTES]{};
 	float candVolts[CS_MAX_SCALE_NOTES]{};
 	float sumW = 0.f;
@@ -1604,9 +1674,9 @@ inline float generateSeededMelodyNote(
 			}
 			if (cCnt > 0) {
 				const float avgHd = hdSum / static_cast<float>(cCnt);
-				// Soft exponential preference for simple consonant ratios (stronger at low/mid Wander)
-				const float consStrict = 0.32f * (1.15f - 0.65f * wander);
-				tenneyW = std::exp(-std::max(0.f, avgHd - 2.5f) * consStrict);
+				// Strong exponential preference for simple consonant ratios (remains musical even at high Wander)
+				const float consStrict = 0.34f * (1.05f - 0.25f * wander);
+				tenneyW = std::exp(-std::max(0.f, avgHd - 2.3f) * consStrict);
 			}
 		}
 		else {
@@ -1709,7 +1779,8 @@ inline float generateCounterpointNote(
 		? -eqOct
 		: ((cpMode == CP_CONTRARY) ? ((v1Volt > 0.75f * eqOct) ? 0.f : -0.0f) : 0.f);
 
-	const float temp = 0.55f + 1.8f * wander;
+	// Keep counterpoint temperature tight so Wander adds expressive phrasing without ever breaking consonance!
+	const float temp = 0.38f + 0.48f * wander;
 	float weights[CS_MAX_SCALE_NOTES]{};
 	float candVolts[CS_MAX_SCALE_NOTES]{};
 	float sumW = 0.f;
@@ -1757,34 +1828,34 @@ inline float generateCounterpointNote(
 			const int64_t rn = static_cast<int64_t>(cand.num) * static_cast<int64_t>(v1Pitch.den);
 			const int64_t rd = static_cast<int64_t>(cand.den) * static_cast<int64_t>(v1Pitch.num);
 			const float hd = tenneyHeightRatio(rn, rd, tenneyMetric);
-			cost += hd * 0.34f;
+			cost += hd * 0.42f;
 		}
 
-		// 2. Anti-unison & anti-cluster guard (~155c minimum separation)
+		// 2. Hard anti-unison & anti-cluster guard (~168c minimum separation even at 100% Wander!)
 		const float intervalAbs = std::fabs(v - v1Volt);
 		float modInt = std::fmod(intervalAbs, eqOct);
 		modInt = std::min(modInt, eqOct - modInt);
 		if (i == safeV1Idx) {
-			cost += (cpMode == CP_BASS) ? 1.2f : 3.2f; // avoid parallel unisons/octaves in counterpoint
+			cost += (cpMode == CP_BASS) ? 1.4f : 4.5f; // avoid parallel unisons/octaves in counterpoint
 		}
-		else if (modInt < 0.13f * eqOct) {
-			cost += 3.5f; // avoid harsh minor-second / cluster rub
+		else if (modInt < 0.14f * eqOct) {
+			cost += 8.0f; // strictly prevent minor-second / cluster rub against Voice 1
 		}
 
-		// 3. Chord tone & avoid-note bias
+		// 3. Chord tone & avoid-note bias (always protect against avoid-note clashes!)
 		if (cpMode == CP_BASS) {
 			if (i == 0) cost -= 1.0f; // strong root gravity
 			if (isChord) cost -= 0.85f;
-			else cost += 1.1f;
+			else cost += 1.25f;
 		}
 		else {
-			if (isChord) cost -= 0.45f * (1.f - 0.5f * wander);
-			if (isAvoid && wander < 0.72f) cost += 1.6f;
+			if (isChord) cost -= 0.48f * (1.f - 0.35f * wander);
+			if (isAvoid) cost += 4.5f;
 		}
 
 		// 4. Smooth voice leading from previous Voice 2 pitch
 		const float move = v - ioLastCpVolt;
-		cost += std::fabs(move) * (1.35f - 0.55f * wander);
+		cost += std::fabs(move) * (1.40f - 0.35f * wander);
 
 		// 5. Directional motion preference
 		if (cpMode == CP_CONTRARY && std::fabs(v1Delta) > 0.02f) {
@@ -1796,8 +1867,18 @@ inline float generateCounterpointNote(
 		}
 
 		const float w = std::exp(-cost / temp);
-		weights[i] = std::max(1e-4f, w);
+		// Hard-gate minor-second rubs (and non-bass unisons/octaves) whenever consonant candidates exist
+		const bool isHarshCluster = (modInt < 0.14f * eqOct) && (cpMode != CP_BASS || i != safeV1Idx);
+		weights[i] = (isHarshCluster || isAvoid) ? 0.f : std::max(1e-4f, w);
 		sumW += weights[i];
+	}
+
+	// Fallback if every candidate in an exotic scale was filtered (e.g. 1-note scale)
+	if (sumW <= 1e-9f) {
+		for (int i = 0; i < scale.noteCount; i++) {
+			weights[i] = 1.f;
+			sumW += 1.f;
+		}
 	}
 
 	float r = csHash01(seed ^ 0x9E37u, cycle, static_cast<uint32_t>(stepIdx * 16 + subdivIdx), 0xF123u) * sumW;
@@ -1814,6 +1895,42 @@ inline float generateCounterpointNote(
 	ioLastCpVolt = candVolts[chosen];
 	outCpScaleIdx = chosen;
 	return candVolts[chosen];
+}
+
+// Deterministic Ratchet burst count (1 = normal note; 2, 3, or 4 = crisp rhythmic burst repeats).
+inline int computeRatchetCount(
+	uint32_t seed,
+	uint32_t cycle,
+	int stepIdx,
+	int subdivIdx,
+	float ratchetProb,
+	float motion
+) {
+	if (ratchetProb <= 0.01f) return 1;
+	const float roll = csHash01(seed ^ 0x3141u, cycle, static_cast<uint32_t>(stepIdx * 16 + subdivIdx), 0x2718u);
+	if (roll >= ratchetProb) return 1;
+	const float sub = csHash01(seed ^ 0x5926u, cycle, static_cast<uint32_t>(stepIdx * 16 + subdivIdx), 0x8281u);
+	if (sub < 0.56f - 0.12f * motion) return 2;
+	if (sub < 0.86f - 0.08f * motion) return 3;
+	return 4;
+}
+
+// Deterministic Legato Tie helper: smoothly binds close stepwise melodic transitions when Slide/Legato is active.
+inline bool shouldLegatoTie(
+	uint32_t seed,
+	uint32_t cycle,
+	int stepIdx,
+	int subdivIdx,
+	bool legatoEnabled,
+	float slideSec,
+	float leapOct,
+	float eqOct
+) {
+	if (!legatoEnabled || slideSec <= 0.001f) return false;
+	// Bind smooth stepwise/small-interval phrases (< ~420c in 2:1 or < ~650c in BP 3:1) ~45% of the time
+	if (leapOct < 0.015f || leapOct > 0.36f * eqOct) return false;
+	const float roll = csHash01(seed ^ 0x1E6Au, cycle, static_cast<uint32_t>(stepIdx * 16 + subdivIdx), 0x4B09u);
+	return roll < 0.45f;
 }
 
 // Fill the active 8-generator lattice parameters for the X-Limit Monzo VCO expander.

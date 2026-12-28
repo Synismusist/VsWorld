@@ -22,7 +22,7 @@ namespace cosmic {
 
 static constexpr float AUTOTUNER_W_MM = 172.72f;
 static constexpr float MONZO_W_MM = 172.72f;
-static constexpr float CHORD_W_MM = 233.68f; // 46 HP: 34 HP Graph + 12 HP Generative Control Center
+static constexpr float CHORD_W_MM = 304.80f; // 60 HP Flagship: 34 HP Graph + 12 HP Generative + 14 HP Articulation & Performance
 static constexpr float BLANK_W_MM = 243.84f; // 48 HP seamless repeating cosmic starfield for Blank Panel
 static constexpr float TOTAL_W_MM = AUTOTUNER_W_MM + MONZO_W_MM + CHORD_W_MM;
 static constexpr float PANEL_H_MM = 128.5f;
@@ -173,18 +173,21 @@ inline void getAvoidBoxes(int slot, const MmBox*& outBoxes, int& outCount) {
 	static const MmBox chordAvoid[] = {
 		{  4.2f, 10.8f, 168.5f,  17.9f }, // Graph header
 		{171.0f, 10.8f, 229.5f,  17.9f }, // Generative header
+		{232.0f, 10.8f, 300.6f,  17.9f }, // Articulation & Performance header
 		{  4.2f, 21.1f, 168.5f,  93.9f }, // 72 mm panoramic Graph OLED
-		{171.0f, 21.1f, 229.5f,  94.8f }, // Generative Control Center (Seed, Sliders, CV jacks)
+		{171.0f, 21.1f, 229.5f,  94.8f }, // Generative Control Center
+		{232.0f, 21.1f, 300.6f,  94.8f }, // Articulation & Performance Control Center
 		{  4.2f, 99.6f,  48.4f, 122.9f }, // In box
 		{ 49.8f, 99.6f, 138.0f, 124.0f }, // Step/Len + Root/Chord + Tuning/Quant + Dir/Stage
-		{140.4f, 99.6f, 197.0f, 122.9f }, // 4-jack Out box
-		{ 86.0f,  2.5f, 148.0f,   9.5f }, // Title (centered on 46 HP)
-		{199.0f,107.8f, 228.5f, 115.4f }, // V's World + icon
+		{137.5f, 99.6f, 196.2f, 122.9f }, // 4-jack Out box
+		{199.5f, 99.6f, 266.2f, 123.5f }, // Scenes & Actions bank
+		{120.0f,  2.5f, 185.0f,   9.5f }, // Title (centered on 60 HP)
+		{270.0f,107.8f, 299.6f, 115.4f }, // V's World + icon
 		{  0.0f,  0.0f,  13.5f,  12.5f }, // top-left stripe & screw
 		{  0.0f, 49.5f,   4.8f,  88.5f }, // 3 lower-left stripes
-		{221.0f,  0.0f, 233.68f,  7.5f }, // top-right screw
+		{292.0f,  0.0f, 304.80f,  7.5f }, // top-right screw
 		{  0.0f,121.0f,  12.0f, 128.5f }, // bottom-left screw
-		{221.0f,121.0f, 233.68f,128.5f }  // bottom-right screw
+		{292.0f,121.0f, 304.80f,128.5f }  // bottom-right screw
 	};
 
 	if (slot == 0) {
@@ -225,9 +228,10 @@ inline void getNebulaAvoidBoxes(int slot, const MmBox*& outBoxes, int& outCount)
 	static const MmBox chordNeb[] = {
 		{  4.4f, 11.0f, 168.3f,  17.7f }, // Graph header
 		{171.3f, 11.0f, 229.3f,  17.7f }, // Generative header
+		{232.3f, 11.0f, 300.4f,  17.7f }, // Articulation & Performance header
 		{  4.4f, 21.3f, 168.3f,  93.7f }, // 72 mm panoramic Graph OLED
 		{  4.4f, 99.8f,  48.2f, 122.7f }, // In box
-		{140.8f, 99.8f, 196.6f, 122.7f }, // 4-jack Out box
+		{137.8f, 99.8f, 196.0f, 122.7f }, // 4-jack Out box
 		{  0.0f,  0.0f,  13.2f,  12.2f }, // top-left stripe & screw
 		{  0.0f, 49.8f,   4.7f,  88.2f }  // 3 lower-left stripes
 	};
@@ -284,7 +288,7 @@ inline const CachedSlot& getOrCreateTextures(NVGcontext* vg, int slot) {
 	const bool isBlank = (slot == 3);
 	const float xStart = (slot == 0) ? 0.f : ((slot == 1) ? AUTOTUNER_W_MM : ((slot == 2) ? (AUTOTUNER_W_MM + MONZO_W_MM) : 0.f));
 	const float wMm = (slot == 0) ? AUTOTUNER_W_MM : ((slot == 1) ? MONZO_W_MM : ((slot == 2) ? CHORD_W_MM : BLANK_W_MM));
-	const int texW = (slot == 3) ? 1440 : ((slot == 2) ? 1380 : 1020);
+	const int texW = (slot == 2) ? 1800 : ((slot == 3) ? 1440 : 1020);
 	const int texH = 760;
 
 	// Compute smooth domain-warped 3D Cylindrical Simplex fBm at half resolution (fast ~6 ms once!)

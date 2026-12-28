@@ -47,6 +47,30 @@ struct XLimitChordScales : Module {
 		PROB_CV_ATTEN_PARAM,
 		WANDER_CV_ATTEN_PARAM,
 		SEED_CV_ATTEN_PARAM,
+		// Articulation & Dynamics + 60 HP Flagship Hardware Controls (appended for 100% preset compatibility)
+		SLIDE_PARAM,
+		RATCHET_PARAM,
+		HARMONIC_LOCK_PARAM,
+		CHORD_GLIDE_PARAM,
+		LEGATO_TIES_PARAM,
+		RATCHET_CLIMB_PARAM,
+		CHORD_GATE_LEN_PARAM,
+		MEL_GATE_LEN_PARAM,
+		AUTO_REC_BTN_PARAM,
+		AUTO_PLAY_BTN_PARAM,
+		QUANT_SCENE_PARAM,
+		ROT_LEFT_BTN_PARAM,
+		ROT_RIGHT_BTN_PARAM,
+		MUTATE_BTN_PARAM,
+		SCENE_A_BTN_PARAM,
+		SCENE_B_BTN_PARAM,
+		COPY_SCENE_BTN_PARAM,
+		REV_PROG_BTN_PARAM,
+		CLR_AUTO_BTN_PARAM,
+		UNPIN_BTN_PARAM,
+		SLEEP_CV_ATTEN_PARAM,
+		SLIDE_CV_ATTEN_PARAM,
+		RATCHET_CV_ATTEN_PARAM,
 		PARAMS_LEN
 	};
 	enum InputId {
@@ -57,6 +81,11 @@ struct XLimitChordScales : Module {
 		PROB_CV_INPUT,
 		WANDER_CV_INPUT,
 		SEED_CV_INPUT,
+		SCENE_TRIG_INPUT,
+		ROT_TRIG_INPUT,
+		SLEEP_CV_INPUT,
+		SLIDE_CV_INPUT,
+		RATCHET_CV_INPUT,
 		INPUTS_LEN
 	};
 	enum OutputId {
@@ -68,6 +97,15 @@ struct XLimitChordScales : Module {
 	};
 	enum LightId {
 		FREEZE_LIGHT = 0,
+		LOCK_LIGHT,
+		CHORD_GLIDE_LIGHT,
+		LEGATO_TIES_LIGHT,
+		RATCHET_CLIMB_LIGHT,
+		AUTO_REC_LIGHT,
+		AUTO_PLAY_LIGHT,
+		QUANT_SCENE_LIGHT,
+		SCENE_A_LIGHT,
+		SCENE_B_LIGHT,
 		LIGHTS_LEN
 	};
 
@@ -75,11 +113,14 @@ struct XLimitChordScales : Module {
 	std::array<ProgressionStep, CS_MAX_STEPS> mProg{};
 	SolvedProgression mSolved{};
 
-	// Scale family, harmonic lock & gate lengths (persisted in JSON)
+	// Scale family, harmonic lock, articulation & gate lengths (persisted in JSON)
 	std::atomic<bool> mAllowMelMin{true};
 	std::atomic<bool> mAllowHarmMin{true};
 	std::atomic<bool> mAllowSym{false};
 	std::atomic<bool> mHarmonicLock{true};
+	std::atomic<bool> mChordGlide{false};
+	std::atomic<bool> mRatchetClimb{true};
+	std::atomic<bool> mLegatoTies{true};
 	std::atomic<float> mMelGateFrac{0.70f};
 	std::atomic<float> mChordGateFrac{0.85f};
 
@@ -143,6 +184,19 @@ struct XLimitChordScales : Module {
 	// Live transport & generative sequencer state
 	dsp::SchmittTrigger mClkTrigger;
 	dsp::SchmittTrigger mRstTrigger;
+	dsp::SchmittTrigger mSceneTrigIn;
+	dsp::SchmittTrigger mRotTrigIn;
+	dsp::BooleanTrigger mAutoRecBtnTrig;
+	dsp::BooleanTrigger mAutoPlayBtnTrig;
+	dsp::BooleanTrigger mRotLeftBtnTrig;
+	dsp::BooleanTrigger mRotRightBtnTrig;
+	dsp::BooleanTrigger mMutateBtnTrig;
+	dsp::BooleanTrigger mSceneABtnTrig;
+	dsp::BooleanTrigger mSceneBBtnTrig;
+	dsp::BooleanTrigger mCopySceneBtnTrig;
+	dsp::BooleanTrigger mRevProgBtnTrig;
+	dsp::BooleanTrigger mClrAutoBtnTrig;
+	dsp::BooleanTrigger mUnpinBtnTrig;
 	RetrigGate mChordGate;
 	RetrigGate mMelGate;
 	RetrigGate mCpGate;
@@ -152,6 +206,8 @@ struct XLimitChordScales : Module {
 
 	int mBeatInStep = 0;
 	int mPendDir = 1;
+	int mTidePeak = 1;
+	int mTideDir = 1;
 	uint32_t mCycleCounter = 0;
 	uint32_t mFrozenCycle = 0;
 	uint32_t mMelCycleCounter = 0;
@@ -180,6 +236,111 @@ struct XLimitChordScales : Module {
 	int mCpScaleIdx = -1;
 	bool mCpInit = false;
 	bool mCpSleeping = false;
+
+	// Articulation & Dynamics state: Microtonal Slide slew & Ratchet burst scheduler
+	std::array<float, PORT_MAX_CHANNELS> mSlewMel{};
+	std::array<bool, PORT_MAX_CHANNELS> mSlewMelInit{};
+	std::array<float, CS_MAX_CHORD_NOTES> mSlewChord{};
+	bool mSlewChordInit = false;
+	int mRatchetRem = 0;
+	float mRatchetTimer = 0.f;
+	float mRatchetPeriod = 0.08f;
+	float mRatchetGateDur = 0.05f;
+	int mRatchetStepCount = 0;
+	int mChordRatchetRem = 0;
+	float mChordRatchetTimer = 0.f;
+	float mChordRatchetPeriod = 0.1f;
+
+	// Performance & Scenes: A/B Snapshots, Step-Rotate & Live Fader Automation (Wander + Motion)
+	struct SceneSnapshot {
+		bool valid = false;
+		std::array<ProgressionStep, CS_MAX_STEPS> prog{};
+		int length = 4;
+		int tuning = TUNING_5LIM;
+		int tenneyMetric = 0;
+		int playDir = DIR_FWD;
+		float wander = 0.f;
+		float motion = 0.35f;
+		float colorBias = 0.15f;
+		int seed = 42;
+		int cpMode = CP_OFF;
+		int polyPreset = 0;
+		float sleepAmt = 0.f;
+		float slideSec = 0.f;
+		float ratchetProb = 0.f;
+		int melClkMode = MCLK_AUTO;
+	};
+	std::array<SceneSnapshot, 2> mScenes{};
+	std::atomic<int> mActiveScene{0};         // 0 = A, 1 = B
+	std::atomic<int> mQueuedScene{-1};        // -1 = none, 0/1 = switch at loop wrap
+	std::atomic<bool> mQuantizedScene{false}; // Ableton-style switch on loop wrap
+	std::atomic<int> mPendingSceneCmd{0};     // 0=none, 1=toA, 2=toB, 3=copyToA, 4=copyToB
+	std::atomic<int> mPendingRotate{0};       // 0=none, -1=left, +1=right, 99=reverse, 88=mutate
+
+	static constexpr int AUTO_SLOTS = 64;
+	enum AutoMode { AUTO_OFF = 0, AUTO_REC = 1, AUTO_PLAY = 2 };
+	std::atomic<int> mAutoMode{AUTO_OFF};
+	bool mAutoHasData = false;
+	int mAutoLastRecSlot = -1;
+	std::array<float, AUTO_SLOTS> mAutoWander{};
+	std::array<float, AUTO_SLOTS> mAutoMotion{};
+
+	void captureLiveIntoScene(SceneSnapshot& dst) {
+		dst.valid = true;
+		dst.prog = mProg;
+		dst.length = clamp(static_cast<int>(std::round(params[LENGTH_PARAM].getValue())), 1, CS_MAX_STEPS);
+		dst.tuning = clamp(static_cast<int>(std::round(params[TUNING_PARAM].getValue())), 0, NUM_TUNING_SYSTEMS - 1);
+		dst.tenneyMetric = clamp(static_cast<int>(std::round(params[TENNEY_METRIC_PARAM].getValue())), 0, 8);
+		dst.playDir = clamp(static_cast<int>(std::round(params[DIR_PARAM].getValue())), 0, NUM_PLAY_DIRS - 1);
+		dst.wander = params[WANDER_PARAM].getValue();
+		dst.motion = params[MOTION_PARAM].getValue();
+		dst.colorBias = params[COLOR_PARAM].getValue();
+		dst.seed = clamp(static_cast<int>(std::round(params[SEED_PARAM].getValue())), 0, 999);
+		dst.cpMode = clamp(static_cast<int>(std::round(params[CP_MODE_PARAM].getValue())), 0, NUM_CP_MODES - 1);
+		dst.polyPreset = clamp(static_cast<int>(std::round(params[POLY_LEN_PARAM].getValue())), 0, NUM_POLY_PRESETS - 1);
+		dst.sleepAmt = params[SLEEP_PARAM].getValue();
+		dst.slideSec = params[SLIDE_PARAM].getValue();
+		dst.ratchetProb = params[RATCHET_PARAM].getValue();
+		dst.melClkMode = clamp(static_cast<int>(std::round(params[MEL_CLK_PARAM].getValue())), 0, NUM_MCLK_MODES - 1);
+	}
+
+	void applySceneToLive(const SceneSnapshot& src) {
+		if (!src.valid) return;
+		mProg = src.prog;
+		params[LENGTH_PARAM].setValue(static_cast<float>(clamp(src.length, 1, CS_MAX_STEPS)));
+		params[TUNING_PARAM].setValue(static_cast<float>(clamp(src.tuning, 0, NUM_TUNING_SYSTEMS - 1)));
+		params[TENNEY_METRIC_PARAM].setValue(static_cast<float>(clamp(src.tenneyMetric, 0, 8)));
+		params[DIR_PARAM].setValue(static_cast<float>(clamp(src.playDir, 0, NUM_PLAY_DIRS - 1)));
+		params[WANDER_PARAM].setValue(clamp(src.wander, 0.f, 1.f));
+		params[MOTION_PARAM].setValue(clamp(src.motion, 0.f, 1.f));
+		params[COLOR_PARAM].setValue(clamp(src.colorBias, 0.f, 1.f));
+		params[SEED_PARAM].setValue(static_cast<float>(clamp(src.seed, 0, 999)));
+		params[CP_MODE_PARAM].setValue(static_cast<float>(clamp(src.cpMode, 0, NUM_CP_MODES - 1)));
+		params[POLY_LEN_PARAM].setValue(static_cast<float>(clamp(src.polyPreset, 0, NUM_POLY_PRESETS - 1)));
+		params[SLEEP_PARAM].setValue(clamp(src.sleepAmt, 0.f, 1.f));
+		params[SLIDE_PARAM].setValue(clamp(src.slideSec, 0.f, 0.25f));
+		params[RATCHET_PARAM].setValue(clamp(src.ratchetProb, 0.f, 1.f));
+		params[MEL_CLK_PARAM].setValue(static_cast<float>(clamp(src.melClkMode, 0, NUM_MCLK_MODES - 1)));
+		mSyncKnobsFromStep.store(true, std::memory_order_release);
+		mForceResolve.store(true, std::memory_order_release);
+	}
+
+	void executeSceneSwitch(int target) {
+		target = clamp(target, 0, 1);
+		const int cur = clamp(mActiveScene.load(std::memory_order_relaxed), 0, 1);
+		captureLiveIntoScene(mScenes[cur]);
+		if (target != cur) {
+			if (!mScenes[target].valid) {
+				// First visit to Scene B clones Scene A so user can immediately sculpt a variation
+				mScenes[target] = mScenes[cur];
+			}
+			else {
+				applySceneToLive(mScenes[target]);
+			}
+			mActiveScene.store(target, std::memory_order_relaxed);
+		}
+		mQueuedScene.store(-1, std::memory_order_relaxed);
+	}
 
 	// Expander double-buffers for Monzo VCO (left & right)
 	AutotunerExpanderMessage mLeftExpMsg[2]{};
@@ -217,6 +378,9 @@ struct XLimitChordScales : Module {
 	std::atomic<int> mUiPolyStep{0};
 	std::atomic<float> mUiActiveMelOct{-1.f};
 	std::atomic<int> mUiEffectiveSeed{42};
+	std::atomic<int> mUiEffSleepPct{0};
+	std::atomic<int> mUiEffSlideMs{0};
+	std::atomic<int> mUiEffRatchetPct{0};
 
 	void requestScalePinToggle(int stepIdx, const char* scaleName) {
 		if (stepIdx < 0 || stepIdx >= CS_MAX_STEPS) return;
@@ -261,7 +425,7 @@ struct XLimitChordScales : Module {
 			"Melody Quantizer Mode",
 			{"Nearest Scale Pitch", "Scale-Degree Mapping", "Chord Tones Only", "No Avoid Notes"});
 
-		configParam(COLOR_PARAM, 0.f, 1.f, 0.15f, "Harmonic Color Bias", "%", 0.f, 100.f);
+		configParam(COLOR_PARAM, 0.f, 1.f, 0.15f, "Harmonic Bias (0% Diatonic -> 100% Colorful / Modal)", "%", 0.f, 100.f);
 		configSwitch(VOICE_LEAD_PARAM, 0.f, 1.f, 1.f, "Smooth Chord Voice Leading", {"Root Position", "Voice-Led"});
 
 		// Generative Control Center parameters
@@ -279,7 +443,7 @@ struct XLimitChordScales : Module {
 
 		configSwitch(DIR_PARAM, 0.f, static_cast<float>(NUM_PLAY_DIRS - 1), static_cast<float>(DIR_FWD),
 			"Play Direction",
-			{"Forward", "Reverse", "Pendulum", "Random", "Drunk Walk"});
+			{"Forward", "Reverse", "Pendulum", "Random", "Drunk Walk", "Tide (Wave)", "Gravity (Tonic Pull)"});
 
 		configSwitch(STAGE_MODE_PARAM, 0.f, static_cast<float>(NUM_STAGE_MODES - 1), static_cast<float>(STAGE_PLAY),
 			"Step Stage Mode",
@@ -304,6 +468,32 @@ struct XLimitChordScales : Module {
 		configParam(WANDER_CV_ATTEN_PARAM, -1.f, 1.f, 0.f, "Wander CV Attenuverter", "%", 0.f, 100.f);
 		configParam(SEED_CV_ATTEN_PARAM, -1.f, 1.f, 0.f, "Seed CV Attenuverter", "%", 0.f, 100.f);
 
+		configParam(SLIDE_PARAM, 0.f, 0.25f, 0.f, "Microtonal Slide / Portamento", " ms", 0.f, 1000.f);
+		configParam(RATCHET_PARAM, 0.f, 1.f, 0.f, "Generative Ratchet Probability", "%", 0.f, 100.f);
+
+		configSwitch(HARMONIC_LOCK_PARAM, 0.f, 1.f, 1.f, "Harmonic Lock (Tenney Consonance)", {"Off", "Locked"});
+		configSwitch(CHORD_GLIDE_PARAM, 0.f, 1.f, 0.f, "Chord Glide (apply Slide to Chord Out)", {"Off", "On"});
+		configSwitch(LEGATO_TIES_PARAM, 0.f, 1.f, 1.f, "Legato Melody Ties (bind slurred notes)", {"Off", "On"});
+		configSwitch(RATCHET_CLIMB_PARAM, 0.f, 1.f, 1.f, "Ratchet Scale Climb (arpeggiate bursts)", {"Repeat", "Climb"});
+		configParam(CHORD_GATE_LEN_PARAM, 0.10f, 0.98f, 0.85f, "Chord Gate Length (C-Gate)", "%", 0.f, 100.f);
+		configParam(MEL_GATE_LEN_PARAM, 0.10f, 0.98f, 0.70f, "Melody Gate Length (M-Gate)", "%", 0.f, 100.f);
+
+		configButton(AUTO_REC_BTN_PARAM, "Record Wander & Motion Fader Automation (1 loop)");
+		configButton(AUTO_PLAY_BTN_PARAM, "Play / Pause Recorded Fader Automation");
+		configSwitch(QUANT_SCENE_PARAM, 0.f, 1.f, 0.f, "Quantized Scene Switch (wait for loop end)", {"Instant", "Loop End"});
+		configButton(ROT_LEFT_BTN_PARAM, "Rotate Progression Left (<<)");
+		configButton(ROT_RIGHT_BTN_PARAM, "Rotate Progression Right (>>)");
+		configButton(MUTATE_BTN_PARAM, "Mutate 1 Chord (Circle of 5ths)");
+		configButton(SCENE_A_BTN_PARAM, "Switch to Scene A");
+		configButton(SCENE_B_BTN_PARAM, "Switch to Scene B");
+		configButton(COPY_SCENE_BTN_PARAM, "Copy Current Scene to Other Slot (A <-> B)");
+		configButton(REV_PROG_BTN_PARAM, "Reverse Chord Progression");
+		configButton(CLR_AUTO_BTN_PARAM, "Clear Recorded Fader Automation");
+		configButton(UNPIN_BTN_PARAM, "Clear All Manual Scale Pins");
+		configParam(SLEEP_CV_ATTEN_PARAM, -1.f, 1.f, 0.f, "Sleep CV Attenuverter", "%", 0.f, 100.f);
+		configParam(SLIDE_CV_ATTEN_PARAM, -1.f, 1.f, 0.f, "Slide CV Attenuverter", "%", 0.f, 100.f);
+		configParam(RATCHET_CV_ATTEN_PARAM, -1.f, 1.f, 0.f, "Ratchet CV Attenuverter", "%", 0.f, 100.f);
+
 		configInput(CLK_INPUT, "Clock (advances stage beats & generative melody)");
 		configInput(RST_INPUT, "Reset (returns to step 1)");
 		configInput(MELODY_INPUT, "Melody V/Oct (polyphonic, quantized; unplug for generative melody)");
@@ -311,6 +501,11 @@ struct XLimitChordScales : Module {
 		configInput(PROB_CV_INPUT, "Stage Probability CV (±5 V)");
 		configInput(WANDER_CV_INPUT, "Harmonic Wander CV (±5 V)");
 		configInput(SEED_CV_INPUT, "Seed Offset CV (0..10 V shifts deterministic seed)");
+		configInput(SCENE_TRIG_INPUT, "Scene Toggle Trigger (switches Scene A <-> B)");
+		configInput(ROT_TRIG_INPUT, "Rotate Trigger (shifts progression right by 1 step)");
+		configInput(SLEEP_CV_INPUT, "Organic Sleep CV (±5 V)");
+		configInput(SLIDE_CV_INPUT, "Microtonal Slide CV (±5 V)");
+		configInput(RATCHET_CV_INPUT, "Ratchet Probability CV (±5 V)");
 
 		configOutput(CHORD_OUTPUT, "Voice-Led Chord V/Oct (polyphonic)");
 		configOutput(MELODY_OUTPUT, "Quantized / Generative Melody V/Oct (polyphonic)");
@@ -319,7 +514,16 @@ struct XLimitChordScales : Module {
 		mLastExtMelOut.fill(-999.f);
 
 		configLight(FREEZE_LIGHT, "Generative Loop Frozen");
-		lights[FREEZE_LIGHT].setBrightness(0.f);
+		configLight(LOCK_LIGHT, "Harmonic Lock Active");
+		configLight(CHORD_GLIDE_LIGHT, "Chord Glide Active");
+		configLight(LEGATO_TIES_LIGHT, "Legato Ties Active");
+		configLight(RATCHET_CLIMB_LIGHT, "Ratchet Scale Climb Active");
+		configLight(AUTO_REC_LIGHT, "Fader Automation Recording");
+		configLight(AUTO_PLAY_LIGHT, "Fader Automation Playing");
+		configLight(QUANT_SCENE_LIGHT, "Quantized Scene Switch Active");
+		configLight(SCENE_A_LIGHT, "Scene A Active");
+		configLight(SCENE_B_LIGHT, "Scene B Active");
+		for (int i = 0; i < LIGHTS_LEN; i++) lights[i].setBrightness(0.f);
 
 		leftExpander.producerMessage = &mLeftExpMsg[0];
 		leftExpander.consumerMessage = &mLeftExpMsg[1];
@@ -364,6 +568,12 @@ struct XLimitChordScales : Module {
 		mBeatInStep = 0;
 		mCycleCounter = 0;
 		mPendDir = 1;
+		mTidePeak = 1;
+		mTideDir = 1;
+		mRatchetRem = 0;
+		mChordRatchetRem = 0;
+		mSlewMelInit.fill(false);
+		mSlewChordInit = false;
 		mLastEditStep = 0;
 		mLastRootKnob = mProg[0].rootIdx;
 		mLastChordKnob = mProg[0].quality;
@@ -385,9 +595,95 @@ struct XLimitChordScales : Module {
 		mAllowHarmMin.store(true, std::memory_order_relaxed);
 		mAllowSym.store(false, std::memory_order_relaxed);
 		mHarmonicLock.store(true, std::memory_order_relaxed);
+		mChordGlide.store(false, std::memory_order_relaxed);
+		mRatchetClimb.store(true, std::memory_order_relaxed);
+		mLegatoTies.store(true, std::memory_order_relaxed);
 		mMelGateFrac.store(0.70f, std::memory_order_relaxed);
 		mChordGateFrac.store(0.85f, std::memory_order_relaxed);
+		mScenes[0].valid = false;
+		mScenes[1].valid = false;
+		mActiveScene.store(0, std::memory_order_relaxed);
+		mQueuedScene.store(-1, std::memory_order_relaxed);
+		mQuantizedScene.store(false, std::memory_order_relaxed);
+		mAutoMode.store(AUTO_OFF, std::memory_order_relaxed);
+		mAutoHasData = false;
+		mAutoLastRecSlot = -1;
 		loadFactoryPreset(0, true);
+	}
+
+	static json_t* sceneToJson(const SceneSnapshot& sc) {
+		json_t* j = json_object();
+		json_object_set_new(j, "valid", json_boolean(sc.valid));
+		if (!sc.valid) return j;
+		json_object_set_new(j, "length", json_integer(sc.length));
+		json_object_set_new(j, "tuning", json_integer(sc.tuning));
+		json_object_set_new(j, "tenneyMetric", json_integer(sc.tenneyMetric));
+		json_object_set_new(j, "playDir", json_integer(sc.playDir));
+		json_object_set_new(j, "wander", json_real(sc.wander));
+		json_object_set_new(j, "motion", json_real(sc.motion));
+		json_object_set_new(j, "colorBias", json_real(sc.colorBias));
+		json_object_set_new(j, "seed", json_integer(sc.seed));
+		json_object_set_new(j, "cpMode", json_integer(sc.cpMode));
+		json_object_set_new(j, "polyPreset", json_integer(sc.polyPreset));
+		json_object_set_new(j, "sleepAmt", json_real(sc.sleepAmt));
+		json_object_set_new(j, "slideSec", json_real(sc.slideSec));
+		json_object_set_new(j, "ratchetProb", json_real(sc.ratchetProb));
+		json_object_set_new(j, "melClkMode", json_integer(sc.melClkMode));
+		json_t* arr = json_array();
+		for (int i = 0; i < CS_MAX_STEPS; i++) {
+			json_t* sJ = json_object();
+			json_object_set_new(sJ, "root", json_integer(sc.prog[i].rootIdx));
+			json_object_set_new(sJ, "qual", json_integer(sc.prog[i].quality));
+			json_object_set_new(sJ, "beats", json_integer(sc.prog[i].beats));
+			json_object_set_new(sJ, "prob", json_real(sc.prog[i].prob));
+			json_object_set_new(sJ, "stageMode", json_integer(sc.prog[i].stageMode));
+			if (sc.prog[i].pinnedScale[0] != '\0') {
+				json_object_set_new(sJ, "pinnedScale", json_string(sc.prog[i].pinnedScale));
+			}
+			json_array_append_new(arr, sJ);
+		}
+		json_object_set_new(j, "steps", arr);
+		return j;
+	}
+
+	static void sceneFromJson(json_t* j, SceneSnapshot& sc) {
+		sc = SceneSnapshot{};
+		if (!j || !json_is_object(j)) return;
+		json_t* vJ = json_object_get(j, "valid");
+		if (!vJ || !json_boolean_value(vJ)) return;
+		sc.valid = true;
+		if (json_t* x = json_object_get(j, "length")) sc.length = clamp(static_cast<int>(json_integer_value(x)), 1, CS_MAX_STEPS);
+		if (json_t* x = json_object_get(j, "tuning")) sc.tuning = clamp(static_cast<int>(json_integer_value(x)), 0, NUM_TUNING_SYSTEMS - 1);
+		if (json_t* x = json_object_get(j, "tenneyMetric")) sc.tenneyMetric = clamp(static_cast<int>(json_integer_value(x)), 0, 8);
+		if (json_t* x = json_object_get(j, "playDir")) sc.playDir = clamp(static_cast<int>(json_integer_value(x)), 0, NUM_PLAY_DIRS - 1);
+		if (json_t* x = json_object_get(j, "wander")) sc.wander = clamp(static_cast<float>(json_number_value(x)), 0.f, 1.f);
+		if (json_t* x = json_object_get(j, "motion")) sc.motion = clamp(static_cast<float>(json_number_value(x)), 0.f, 1.f);
+		if (json_t* x = json_object_get(j, "colorBias")) sc.colorBias = clamp(static_cast<float>(json_number_value(x)), 0.f, 1.f);
+		if (json_t* x = json_object_get(j, "seed")) sc.seed = clamp(static_cast<int>(json_integer_value(x)), 0, 999);
+		if (json_t* x = json_object_get(j, "cpMode")) sc.cpMode = clamp(static_cast<int>(json_integer_value(x)), 0, NUM_CP_MODES - 1);
+		if (json_t* x = json_object_get(j, "polyPreset")) sc.polyPreset = clamp(static_cast<int>(json_integer_value(x)), 0, NUM_POLY_PRESETS - 1);
+		if (json_t* x = json_object_get(j, "sleepAmt")) sc.sleepAmt = clamp(static_cast<float>(json_number_value(x)), 0.f, 1.f);
+		if (json_t* x = json_object_get(j, "slideSec")) sc.slideSec = clamp(static_cast<float>(json_number_value(x)), 0.f, 0.25f);
+		if (json_t* x = json_object_get(j, "ratchetProb")) sc.ratchetProb = clamp(static_cast<float>(json_number_value(x)), 0.f, 1.f);
+		if (json_t* x = json_object_get(j, "melClkMode")) sc.melClkMode = clamp(static_cast<int>(json_integer_value(x)), 0, NUM_MCLK_MODES - 1);
+		json_t* arr = json_object_get(j, "steps");
+		if (arr && json_is_array(arr)) {
+			const size_t n = std::min(json_array_size(arr), static_cast<size_t>(CS_MAX_STEPS));
+			for (size_t i = 0; i < n; i++) {
+				json_t* sJ = json_array_get(arr, i);
+				if (!sJ) continue;
+				if (json_t* x = json_object_get(sJ, "root")) sc.prog[i].rootIdx = clamp(static_cast<int>(json_integer_value(x)), 0, 12);
+				if (json_t* x = json_object_get(sJ, "qual")) sc.prog[i].quality = clamp(static_cast<int>(json_integer_value(x)), 0, NUM_CHORD_QUALITIES - 1);
+				if (json_t* x = json_object_get(sJ, "beats")) sc.prog[i].beats = clamp(static_cast<int>(json_integer_value(x)), 1, 8);
+				if (json_t* x = json_object_get(sJ, "prob")) sc.prog[i].prob = clamp(static_cast<float>(json_number_value(x)), 0.f, 1.f);
+				if (json_t* x = json_object_get(sJ, "stageMode")) sc.prog[i].stageMode = clamp(static_cast<int>(json_integer_value(x)), 0, NUM_STAGE_MODES - 1);
+				if (json_t* x = json_object_get(sJ, "pinnedScale")) {
+					if (const char* ps = json_string_value(x)) {
+						std::snprintf(sc.prog[i].pinnedScale, sizeof(sc.prog[i].pinnedScale), "%s", ps);
+					}
+				}
+			}
+		}
 	}
 
 	json_t* dataToJson() override {
@@ -396,6 +692,9 @@ struct XLimitChordScales : Module {
 		json_object_set_new(rootJ, "allowHarmMin", json_boolean(mAllowHarmMin.load(std::memory_order_relaxed)));
 		json_object_set_new(rootJ, "allowSym", json_boolean(mAllowSym.load(std::memory_order_relaxed)));
 		json_object_set_new(rootJ, "harmonicLock", json_boolean(mHarmonicLock.load(std::memory_order_relaxed)));
+		json_object_set_new(rootJ, "chordGlide", json_boolean(mChordGlide.load(std::memory_order_relaxed)));
+		json_object_set_new(rootJ, "ratchetClimb", json_boolean(mRatchetClimb.load(std::memory_order_relaxed)));
+		json_object_set_new(rootJ, "legatoTies", json_boolean(mLegatoTies.load(std::memory_order_relaxed)));
 		json_object_set_new(rootJ, "melGateFrac", json_real(mMelGateFrac.load(std::memory_order_relaxed)));
 		json_object_set_new(rootJ, "chordGateFrac", json_real(mChordGateFrac.load(std::memory_order_relaxed)));
 		json_object_set_new(rootJ, "playStep", json_integer(mPlayStep.load(std::memory_order_relaxed)));
@@ -427,6 +726,22 @@ struct XLimitChordScales : Module {
 			json_array_append_new(stepsJ, sJ);
 		}
 		json_object_set_new(rootJ, "steps", stepsJ);
+		json_object_set_new(rootJ, "activeScene", json_integer(mActiveScene.load(std::memory_order_relaxed)));
+		json_object_set_new(rootJ, "quantizedScene", json_boolean(mQuantizedScene.load(std::memory_order_relaxed)));
+		json_object_set_new(rootJ, "sceneA", sceneToJson(mScenes[0]));
+		json_object_set_new(rootJ, "sceneB", sceneToJson(mScenes[1]));
+		json_object_set_new(rootJ, "autoMode", json_integer(mAutoMode.load(std::memory_order_relaxed)));
+		json_object_set_new(rootJ, "autoHasData", json_boolean(mAutoHasData));
+		if (mAutoHasData) {
+			json_t* aw = json_array();
+			json_t* am = json_array();
+			for (int i = 0; i < AUTO_SLOTS; i++) {
+				json_array_append_new(aw, json_real(mAutoWander[i]));
+				json_array_append_new(am, json_real(mAutoMotion[i]));
+			}
+			json_object_set_new(rootJ, "autoWander", aw);
+			json_object_set_new(rootJ, "autoMotion", am);
+		}
 		return rootJ;
 	}
 
@@ -436,6 +751,9 @@ struct XLimitChordScales : Module {
 		if (json_t* j = json_object_get(rootJ, "allowHarmMin")) mAllowHarmMin.store(json_boolean_value(j), std::memory_order_relaxed);
 		if (json_t* j = json_object_get(rootJ, "allowSym")) mAllowSym.store(json_boolean_value(j), std::memory_order_relaxed);
 		if (json_t* j = json_object_get(rootJ, "harmonicLock")) mHarmonicLock.store(json_boolean_value(j), std::memory_order_relaxed);
+		if (json_t* j = json_object_get(rootJ, "chordGlide")) mChordGlide.store(json_boolean_value(j), std::memory_order_relaxed);
+		if (json_t* j = json_object_get(rootJ, "ratchetClimb")) mRatchetClimb.store(json_boolean_value(j), std::memory_order_relaxed);
+		if (json_t* j = json_object_get(rootJ, "legatoTies")) mLegatoTies.store(json_boolean_value(j), std::memory_order_relaxed);
 		if (json_t* j = json_object_get(rootJ, "melGateFrac")) mMelGateFrac.store(clamp(static_cast<float>(json_number_value(j)), 0.1f, 0.98f), std::memory_order_relaxed);
 		if (json_t* j = json_object_get(rootJ, "chordGateFrac")) mChordGateFrac.store(clamp(static_cast<float>(json_number_value(j)), 0.1f, 0.98f), std::memory_order_relaxed);
 		if (json_t* j = json_object_get(rootJ, "playStep")) {
@@ -478,6 +796,27 @@ struct XLimitChordScales : Module {
 					}
 				}
 			}
+		}
+		if (json_t* j = json_object_get(rootJ, "activeScene")) mActiveScene.store(clamp(static_cast<int>(json_integer_value(j)), 0, 1), std::memory_order_relaxed);
+		if (json_t* j = json_object_get(rootJ, "quantizedScene")) mQuantizedScene.store(json_boolean_value(j), std::memory_order_relaxed);
+		sceneFromJson(json_object_get(rootJ, "sceneA"), mScenes[0]);
+		sceneFromJson(json_object_get(rootJ, "sceneB"), mScenes[1]);
+		mAutoHasData = false;
+		if (json_t* j = json_object_get(rootJ, "autoHasData")) mAutoHasData = json_boolean_value(j);
+		if (mAutoHasData) {
+			json_t* aw = json_object_get(rootJ, "autoWander");
+			json_t* am = json_object_get(rootJ, "autoMotion");
+			if (aw && json_is_array(aw) && am && json_is_array(am)) {
+				const size_t n = std::min({json_array_size(aw), json_array_size(am), static_cast<size_t>(AUTO_SLOTS)});
+				for (size_t i = 0; i < n; i++) {
+					mAutoWander[i] = clamp(static_cast<float>(json_number_value(json_array_get(aw, i))), 0.f, 1.f);
+					mAutoMotion[i] = clamp(static_cast<float>(json_number_value(json_array_get(am, i))), 0.f, 1.f);
+				}
+			}
+		}
+		if (json_t* j = json_object_get(rootJ, "autoMode")) {
+			int am = clamp(static_cast<int>(json_integer_value(j)), 0, 2);
+			mAutoMode.store((am == AUTO_PLAY && mAutoHasData) ? AUTO_PLAY : AUTO_OFF, std::memory_order_relaxed);
 		}
 		mBeatInStep = 0;
 		mCycleCounter = 0;
@@ -581,6 +920,43 @@ struct XLimitChordScales : Module {
 					if (s == len - 1 && delta > 0) wrapped = true;
 					return n;
 				}
+				case DIR_TIDE: {
+					// Expanding ocean wave: surges 0..mTidePeak, recedes to 0, then expands mTidePeak up to len-1!
+					const int maxPeak = std::max(1, len - 1);
+					mTidePeak = clamp(mTidePeak, 1, maxPeak);
+					int n = s + mTideDir;
+					if (n > mTidePeak) {
+						mTideDir = -1;
+						n = std::max(0, mTidePeak - 1);
+					}
+					else if (n < 0) {
+						mTideDir = 1;
+						mTidePeak++;
+						if (mTidePeak > maxPeak) {
+							mTidePeak = 1;
+							wrapped = true;
+						}
+						n = std::min(len - 1, 1);
+					}
+					return clamp(n, 0, len - 1);
+				}
+				case DIR_GRAVITY: {
+					// Harmonic gravity: drifts forward into the progression, pulled increasingly back toward Step 1 (tonic)
+					const float distFrac = (len > 1) ? (static_cast<float>(s) / static_cast<float>(len - 1)) : 0.f;
+					const float pullProb = 0.15f + 0.72f * distFrac;
+					const float u = csHash01(seed, cycle, static_cast<uint32_t>(s * 23 + attempt), 0x9A71u);
+					if (s > 0 && u < pullProb) {
+						int n = (u < pullProb * 0.35f) ? 0 : (s - 1);
+						if (n == 0) wrapped = true;
+						return n;
+					}
+					int n = std::min(len - 1, s + 1);
+					if (n == s) {
+						wrapped = true;
+						return 0;
+					}
+					return n;
+				}
 				case DIR_FWD:
 				default:
 					if (s + 1 >= len) wrapped = true;
@@ -637,9 +1013,40 @@ struct XLimitChordScales : Module {
 		const int cpMode = clamp(static_cast<int>(std::round(params[CP_MODE_PARAM].getValue())), 0, NUM_CP_MODES - 1);
 		const int polyPreset = clamp(static_cast<int>(std::round(params[POLY_LEN_PARAM].getValue())), 0, NUM_POLY_PRESETS - 1);
 		const int polyLen = POLY_LEN_PRESETS[polyPreset];
-		const float sleepAmt = clamp(params[SLEEP_PARAM].getValue(), 0.f, 1.f);
+		const float sleepCv = inputs[SLEEP_CV_INPUT].isConnected()
+			? (inputs[SLEEP_CV_INPUT].getVoltage() * 0.2f * params[SLEEP_CV_ATTEN_PARAM].getValue())
+			: 0.f;
+		const float sleepAmt = clamp(params[SLEEP_PARAM].getValue() + sleepCv, 0.f, 1.f);
 		const int melClkMode = clamp(static_cast<int>(std::round(params[MEL_CLK_PARAM].getValue())), 0, NUM_MCLK_MODES - 1);
-		const bool harmonicLock = mHarmonicLock.load(std::memory_order_relaxed);
+		const float slideCv = inputs[SLIDE_CV_INPUT].isConnected()
+			? (inputs[SLIDE_CV_INPUT].getVoltage() * 0.05f * params[SLIDE_CV_ATTEN_PARAM].getValue())
+			: 0.f;
+		const float slideSec = clamp(params[SLIDE_PARAM].getValue() + slideCv, 0.f, 0.25f);
+		const float ratchetCv = inputs[RATCHET_CV_INPUT].isConnected()
+			? (inputs[RATCHET_CV_INPUT].getVoltage() * 0.2f * params[RATCHET_CV_ATTEN_PARAM].getValue())
+			: 0.f;
+		const float ratchetProb = clamp(params[RATCHET_PARAM].getValue() + ratchetCv, 0.f, 1.f);
+		const bool harmonicLock = (params[HARMONIC_LOCK_PARAM].getValue() >= 0.5f);
+		const bool chordGlide = (params[CHORD_GLIDE_PARAM].getValue() >= 0.5f);
+		const bool ratchetClimb = (params[RATCHET_CLIMB_PARAM].getValue() >= 0.5f);
+		const bool legatoTies = (params[LEGATO_TIES_PARAM].getValue() >= 0.5f);
+		mHarmonicLock.store(harmonicLock, std::memory_order_relaxed);
+		mChordGlide.store(chordGlide, std::memory_order_relaxed);
+		mRatchetClimb.store(ratchetClimb, std::memory_order_relaxed);
+		mLegatoTies.store(legatoTies, std::memory_order_relaxed);
+		mQuantizedScene.store(false, std::memory_order_relaxed);
+		mChordGateFrac.store(clamp(params[CHORD_GATE_LEN_PARAM].getValue(), 0.10f, 0.98f), std::memory_order_relaxed);
+		mMelGateFrac.store(clamp(params[MEL_GATE_LEN_PARAM].getValue(), 0.10f, 0.98f), std::memory_order_relaxed);
+
+		// Hardware Trigger Inputs: Scene Toggle & Rotate Right
+		if (inputs[SCENE_TRIG_INPUT].isConnected() && mSceneTrigIn.process(rescale(inputs[SCENE_TRIG_INPUT].getVoltage(), 0.1f, 1.f, 0.f, 1.f))) {
+			const int curSc = clamp(mActiveScene.load(std::memory_order_relaxed), 0, 1);
+			const int nxt = 1 - curSc;
+			mPendingSceneCmd.store(nxt + 1, std::memory_order_release);
+		}
+		if (inputs[ROT_TRIG_INPUT].isConnected() && mRotTrigIn.process(rescale(inputs[ROT_TRIG_INPUT].getVoltage(), 0.1f, 1.f, 0.f, 1.f))) {
+			mPendingRotate.store(1, std::memory_order_release);
+		}
 
 		const int baseSeed = clamp(static_cast<int>(std::round(params[SEED_PARAM].getValue())), 0, 999);
 		const int seedOffset = inputs[SEED_CV_INPUT].isConnected()
@@ -666,8 +1073,57 @@ struct XLimitChordScales : Module {
 		bool editAuditionTrig = false;
 
 		if (ctrlTick) {
+			// Process Front-Panel Performance Hardware Buttons
+			if (mAutoRecBtnTrig.process(params[AUTO_REC_BTN_PARAM].getValue() >= 0.5f)) {
+				const int cur = mAutoMode.load(std::memory_order_relaxed);
+				if (cur == AUTO_REC) {
+					mAutoMode.store(mAutoHasData ? AUTO_PLAY : AUTO_OFF, std::memory_order_relaxed);
+				}
+				else {
+					mAutoLastRecSlot = -1;
+					mAutoMode.store(AUTO_REC, std::memory_order_relaxed);
+				}
+			}
+			if (mAutoPlayBtnTrig.process(params[AUTO_PLAY_BTN_PARAM].getValue() >= 0.5f)) {
+				const int cur = mAutoMode.load(std::memory_order_relaxed);
+				if (cur == AUTO_PLAY) mAutoMode.store(AUTO_OFF, std::memory_order_relaxed);
+				else if (mAutoHasData) mAutoMode.store(AUTO_PLAY, std::memory_order_relaxed);
+			}
+			if (mRotLeftBtnTrig.process(params[ROT_LEFT_BTN_PARAM].getValue() >= 0.5f)) mPendingRotate.store(-1, std::memory_order_release);
+			if (mRotRightBtnTrig.process(params[ROT_RIGHT_BTN_PARAM].getValue() >= 0.5f)) mPendingRotate.store(1, std::memory_order_release);
+			if (mMutateBtnTrig.process(params[MUTATE_BTN_PARAM].getValue() >= 0.5f)) mPendingRotate.store(88, std::memory_order_release);
+			if (mSceneABtnTrig.process(params[SCENE_A_BTN_PARAM].getValue() >= 0.5f)) mPendingSceneCmd.store(1, std::memory_order_release);
+			if (mSceneBBtnTrig.process(params[SCENE_B_BTN_PARAM].getValue() >= 0.5f)) mPendingSceneCmd.store(2, std::memory_order_release);
+			if (mCopySceneBtnTrig.process(params[COPY_SCENE_BTN_PARAM].getValue() >= 0.5f)) {
+				const int curSc = clamp(mActiveScene.load(std::memory_order_relaxed), 0, 1);
+				mPendingSceneCmd.store((1 - curSc) + 3, std::memory_order_release);
+			}
+			if (mRevProgBtnTrig.process(params[REV_PROG_BTN_PARAM].getValue() >= 0.5f)) mPendingRotate.store(99, std::memory_order_release);
+			if (mClrAutoBtnTrig.process(params[CLR_AUTO_BTN_PARAM].getValue() >= 0.5f)) {
+				mAutoMode.store(AUTO_OFF, std::memory_order_relaxed);
+				mAutoHasData = false;
+				mAutoLastRecSlot = -1;
+			}
+			if (mUnpinBtnTrig.process(params[UNPIN_BTN_PARAM].getValue() >= 0.5f)) {
+				mPendingClearPins.store(true, std::memory_order_release);
+			}
+
+			// Update all Panel LEDs cleanly
+			const int scNow = mActiveScene.load(std::memory_order_relaxed);
 			lights[FREEZE_LIGHT].setBrightness(frozen ? 1.f : 0.f);
+			lights[LOCK_LIGHT].setBrightness(harmonicLock ? 1.f : 0.f);
+			lights[CHORD_GLIDE_LIGHT].setBrightness(chordGlide ? 1.f : 0.f);
+			lights[LEGATO_TIES_LIGHT].setBrightness(legatoTies ? 1.f : 0.f);
+			lights[RATCHET_CLIMB_LIGHT].setBrightness(ratchetClimb ? 1.f : 0.f);
+			lights[AUTO_REC_LIGHT].setBrightness(0.f);
+			lights[AUTO_PLAY_LIGHT].setBrightness(0.f);
+			lights[QUANT_SCENE_LIGHT].setBrightness(0.f);
+			lights[SCENE_A_LIGHT].setBrightness(scNow == 0 ? 1.f : 0.f);
+			lights[SCENE_B_LIGHT].setBrightness(scNow == 1 ? 1.f : 0.f);
 			mUiEffectiveSeed.store(effSeed, std::memory_order_relaxed);
+			mUiEffSleepPct.store(clamp(static_cast<int>(std::round(sleepAmt * 100.f)), 0, 100), std::memory_order_relaxed);
+			mUiEffSlideMs.store(clamp(static_cast<int>(std::round(slideSec * 1000.f)), 0, 250), std::memory_order_relaxed);
+			mUiEffRatchetPct.store(clamp(static_cast<int>(std::round(ratchetProb * 100.f)), 0, 100), std::memory_order_relaxed);
 
 			if (mPendingClearPins.exchange(false, std::memory_order_acq_rel)) {
 				for (int i = 0; i < CS_MAX_STEPS; i++) mProg[i].pinnedScale[0] = '\0';
@@ -681,6 +1137,94 @@ struct XLimitChordScales : Module {
 				}
 				mSyncKnobsFromStep.store(true, std::memory_order_release);
 				mForceResolve.store(true, std::memory_order_release);
+			}
+
+			// Handle queued Performance & Scenes commands (A/B switch, copy, rotate, reverse, mutate)
+			const int scCmd = mPendingSceneCmd.exchange(0, std::memory_order_acq_rel);
+			if (scCmd == 1 || scCmd == 2) {
+				const int tgt = scCmd - 1;
+				if (mQuantizedScene.load(std::memory_order_relaxed) && inputs[CLK_INPUT].isConnected() && tgt != mActiveScene.load(std::memory_order_relaxed)) {
+					mQueuedScene.store(tgt, std::memory_order_relaxed);
+				}
+				else {
+					executeSceneSwitch(tgt);
+				}
+			}
+			else if (scCmd == 3 || scCmd == 4) {
+				const int tgt = scCmd - 3;
+				captureLiveIntoScene(mScenes[tgt]);
+			}
+
+			const int rotCmd = mPendingRotate.exchange(0, std::memory_order_acq_rel);
+			if (rotCmd != 0 && len > 1) {
+				if (rotCmd == -1) {
+					ProgressionStep first = mProg[0];
+					for (int i = 0; i < len - 1; i++) mProg[i] = mProg[i + 1];
+					mProg[len - 1] = first;
+				}
+				else if (rotCmd == 1) {
+					ProgressionStep last = mProg[len - 1];
+					for (int i = len - 1; i > 0; i--) mProg[i] = mProg[i - 1];
+					mProg[0] = last;
+				}
+				else if (rotCmd == 99) {
+					for (int i = 0; i < len / 2; i++) {
+						std::swap(mProg[i], mProg[len - 1 - i]);
+					}
+				}
+				else if (rotCmd == 88) {
+					// Mutate 1 chord deterministically/musically within the current tuning system
+					const int idx = static_cast<int>(random::u32() % static_cast<uint32_t>(len));
+					const int maxR = (tuning == TUNING_BP) ? 13 : 12;
+					const int delta = (random::u32() & 1u) ? 5 : 7; // circle-of-fifths / fourths shift!
+					mProg[idx].rootIdx = (mProg[idx].rootIdx + delta) % maxR;
+					mProg[idx].pinnedScale[0] = '\0';
+				}
+				mSyncKnobsFromStep.store(true, std::memory_order_release);
+				mForceResolve.store(true, std::memory_order_release);
+			}
+
+			// Live Fader Automation (Wander + Motion) synchronized across the progression loop
+			const int curAuto = mAutoMode.load(std::memory_order_relaxed);
+			if (curAuto != AUTO_OFF && len >= 1) {
+				const int psNow = clamp(mPlayStep.load(std::memory_order_relaxed), 0, len - 1);
+				const int curB = std::max(1, mSolved.steps[psNow].beats);
+				const float bFrac = clamp((static_cast<float>(mBeatInStep) + clamp(mSinceLastClkSec / std::max(0.05f, mClockPeriodSec), 0.f, 0.99f)) / static_cast<float>(curB), 0.f, 0.999f);
+				const float loopPhase = clamp((static_cast<float>(psNow) + bFrac) / static_cast<float>(len), 0.f, 0.999f);
+				const float fSlot = loopPhase * static_cast<float>(AUTO_SLOTS);
+				const int s0 = clamp(static_cast<int>(fSlot), 0, AUTO_SLOTS - 1);
+
+				if (curAuto == AUTO_REC) {
+					const float wVal = params[WANDER_PARAM].getValue();
+					const float mVal = params[MOTION_PARAM].getValue();
+					if (!mAutoHasData) {
+						mAutoWander.fill(wVal);
+						mAutoMotion.fill(mVal);
+						mAutoHasData = true;
+					}
+					if (mAutoLastRecSlot >= 0 && mAutoLastRecSlot != s0) {
+						int dist = (s0 - mAutoLastRecSlot + AUTO_SLOTS) % AUTO_SLOTS;
+						if (dist > 0 && dist <= 12) {
+							for (int k = 1; k <= dist; k++) {
+								int idx = (mAutoLastRecSlot + k) % AUTO_SLOTS;
+								float t = static_cast<float>(k) / static_cast<float>(dist);
+								mAutoWander[idx] = mAutoWander[mAutoLastRecSlot] + (wVal - mAutoWander[mAutoLastRecSlot]) * t;
+								mAutoMotion[idx] = mAutoMotion[mAutoLastRecSlot] + (mVal - mAutoMotion[mAutoLastRecSlot]) * t;
+							}
+						}
+					}
+					mAutoWander[s0] = wVal;
+					mAutoMotion[s0] = mVal;
+					mAutoLastRecSlot = s0;
+				}
+				else if (curAuto == AUTO_PLAY && mAutoHasData) {
+					const int s1 = (s0 + 1) % AUTO_SLOTS;
+					const float frac = fSlot - std::floor(fSlot);
+					const float wPlay = mAutoWander[s0] + (mAutoWander[s1] - mAutoWander[s0]) * frac;
+					const float mPlay = mAutoMotion[s0] + (mAutoMotion[s1] - mAutoMotion[s0]) * frac;
+					params[WANDER_PARAM].setValue(clamp(wPlay, 0.f, 1.f));
+					params[MOTION_PARAM].setValue(clamp(mPlay, 0.f, 1.f));
+				}
 			}
 
 			// Apply any pending UI scale-pill pin toggle without blocking audio thread
@@ -875,10 +1419,14 @@ struct XLimitChordScales : Module {
 			playStep = (playDir == DIR_REV) ? (len - 1) : 0;
 			mBeatInStep = 0;
 			mPendDir = 1;
+			mTidePeak = 1;
+			mTideDir = 1;
 			mCycleCounter = 0;
 			mMelCycleCounter = 0;
 			mMelStepIdx = 0;
 			mMelClkDivCount = 0;
+			mRatchetRem = 0;
+			mChordRatchetRem = 0;
 			mSubdivTimerSec = 0.f;
 			mSubdivDoneInBeat = 0;
 			stepChanged = true;
@@ -905,6 +1453,19 @@ struct XLimitChordScales : Module {
 				playStep = advancePlayStep(playStep, len, playDir, static_cast<uint32_t>(effSeed), activeCycle, probCv, wrapped);
 				if (wrapped && !frozen) {
 					mCycleCounter++;
+				}
+				if (wrapped) {
+					// Punch-out Automation REC -> PLAY cleanly on loop boundary
+					if (mAutoMode.load(std::memory_order_relaxed) == AUTO_REC && mAutoHasData) {
+						mAutoMode.store(AUTO_PLAY, std::memory_order_relaxed);
+						mAutoLastRecSlot = -1;
+					}
+					// Execute Quantized A/B Scene switch cleanly on loop boundary!
+					const int qSc = mQueuedScene.load(std::memory_order_relaxed);
+					if (qSc == 0 || qSc == 1) {
+						executeSceneSwitch(qSc);
+						playStep = 0;
+					}
 				}
 				mBeatInStep = 0;
 				stepChanged = true;
@@ -948,13 +1509,22 @@ struct XLimitChordScales : Module {
 		const auto& ss = mSolved.steps[clamp(playStep, 0, std::max(0, mSolved.length - 1))];
 		const uint32_t evalCycle = frozen ? mFrozenCycle : mCycleCounter;
 
-		// Resolve active scale & chord voicing (applying Scale & Voicing Wander on step entry)
+		// Resolve active scale & chord voicing (applying bidirectional Scale & Drop-2 Voicing Wander on step entry)
 		if (stepChanged || !mActiveChordVoltsInit) {
-			const auto& prevSs = mSolved.steps[clamp(prevPlayStep, 0, std::max(0, mSolved.length - 1))];
+			const int lenSafe = std::max(1, mSolved.length);
+			const auto& prevSs = mSolved.steps[clamp(prevPlayStep, 0, lenSafe - 1)];
 			const auto& prevScale = prevSs.cands[clamp(mActiveScaleIdx, 0, std::max(0, prevSs.candCount - 1))];
+			const ScaleCandidate* nextScalePtr = nullptr;
+			if (lenSafe > 1) {
+				const int nextStepIdx = (playStep + 1) % lenSafe;
+				const auto& nextSs = mSolved.steps[nextStepIdx];
+				if (nextSs.candCount > 0) {
+					nextScalePtr = &nextSs.cands[clamp(nextSs.chosenIdx, 0, nextSs.candCount - 1)];
+				}
+			}
 			mActiveScaleIdx = pickWanderedScaleIdx(
 				ss, prevScale, effWander, mSolved.tenneyMetric, mSolved.equaveOct,
-				static_cast<uint32_t>(effSeed), evalCycle, playStep
+				static_cast<uint32_t>(effSeed), evalCycle, playStep, nextScalePtr
 			);
 			mActiveScaleWandered = (mActiveScaleIdx != ss.chosenIdx);
 			applyVoicingWander(ss, effWander, mSolved.equaveOct, static_cast<uint32_t>(effSeed), evalCycle, playStep, mActiveChordVolts);
@@ -966,7 +1536,7 @@ struct XLimitChordScales : Module {
 		const int safeScaleIdx = clamp(mActiveScaleIdx, 0, std::max(0, ss.candCount - 1));
 		const auto& activeScale = ss.cands[safeScaleIdx];
 
-		// 1. Chord Out + C-Gate Out (stage-aware gate: PLAY spans full beats, REPEAT per beat, HOLD ties legato!)
+		// 1. Chord Out + C-Gate Out (stage-aware gate + optional Chord Glide & REPEAT Ratchets!)
 		const float chordGateFrac = clamp(mChordGateFrac.load(std::memory_order_relaxed), 0.1f, 0.98f);
 		const int stageBeats = std::max(1, ss.beats);
 		const float chordStageDur = clkConnected
@@ -977,15 +1547,65 @@ struct XLimitChordScales : Module {
 
 		if (stepChanged && ss.stageMode == STAGE_HOLD) {
 			mChordGate.extend(chordStageDur);
+			mChordRatchetRem = 0;
 		}
 		else if (chordShouldTrig) {
-			mChordGate.trigger(chordStageDur);
+			mChordRatchetRem = 0;
+			if (clkConnected && ss.stageMode == STAGE_REPEAT && ratchetProb > 0.01f && mBeatInStep == stageBeats - 1) {
+				const int cr = computeRatchetCount(static_cast<uint32_t>(effSeed ^ 0x777u), evalCycle, playStep, mBeatInStep, ratchetProb * 0.7f, motion);
+				if (cr >= 2) {
+					mChordRatchetPeriod = clamp(mClockPeriodSec / 2.f, 0.03f, 0.6f);
+					mChordRatchetTimer = mChordRatchetPeriod;
+					mChordRatchetRem = 1;
+					mChordGate.trigger(mChordRatchetPeriod * 0.65f);
+				}
+				else {
+					mChordGate.trigger(chordStageDur);
+				}
+			}
+			else {
+				mChordGate.trigger(chordStageDur);
+			}
+		}
+		else if (mChordRatchetRem > 0) {
+			mChordRatchetTimer -= args.sampleTime;
+			if (mChordRatchetTimer <= 0.f) {
+				mChordGate.trigger(mChordRatchetPeriod * 0.65f);
+				mChordRatchetRem--;
+				mChordRatchetTimer = mChordRatchetPeriod;
+			}
 		}
 
+		// Optional microtonal Chord Glide (smooth exponential portamento per voice)
+		const float slewAlpha = (slideSec > 0.001f) ? (1.f - std::exp(-args.sampleTime / (slideSec * 0.35f))) : 1.f;
 		const int chordCh = clamp(ss.chordCount, 1, CS_MAX_CHORD_NOTES);
+		std::array<float, CS_MAX_CHORD_NOTES> outChordVolts = mActiveChordVolts;
+		bool chordSlewing = false;
+		if (chordGlide && slideSec > 0.001f) {
+			if (!mSlewChordInit) {
+				mSlewChord = mActiveChordVolts;
+				mSlewChordInit = true;
+			}
+			for (int i = 0; i < chordCh; i++) {
+				const float diff = mActiveChordVolts[i] - mSlewChord[i];
+				if (std::fabs(diff) > 1e-4f) {
+					mSlewChord[i] += diff * slewAlpha;
+					chordSlewing = true;
+				}
+				else {
+					mSlewChord[i] = mActiveChordVolts[i];
+				}
+				outChordVolts[i] = mSlewChord[i];
+			}
+		}
+		else {
+			mSlewChord = mActiveChordVolts;
+			mSlewChordInit = true;
+		}
+
 		outputs[CHORD_OUTPUT].setChannels(chordCh);
 		for (int i = 0; i < chordCh; i++) {
-			outputs[CHORD_OUTPUT].setVoltage(mActiveChordVolts[i], i);
+			outputs[CHORD_OUTPUT].setVoltage(outChordVolts[i], i);
 		}
 		outputs[CHORD_TRIG_OUTPUT].setVoltage(mChordGate.process(args.sampleTime) ? 10.f : 0.f);
 
@@ -1039,8 +1659,26 @@ struct XLimitChordScales : Module {
 					mCachedMelValid[c] = true;
 				}
 				melOut[c] = qv;
-				outputs[MELODY_OUTPUT].setVoltage(qv, c);
-				if (!melChanged && std::fabs(qv - mLastPubMelOut[c]) > 1e-5f) {
+				if (slideSec > 0.001f) {
+					if (!mSlewMelInit[c]) {
+						mSlewMel[c] = qv;
+						mSlewMelInit[c] = true;
+					}
+					const float diff = qv - mSlewMel[c];
+					if (std::fabs(diff) > 1e-4f) {
+						mSlewMel[c] += diff * slewAlpha;
+					}
+					else {
+						mSlewMel[c] = qv;
+					}
+					melOut[c] = mSlewMel[c];
+				}
+				else {
+					mSlewMel[c] = qv;
+					mSlewMelInit[c] = true;
+				}
+				outputs[MELODY_OUTPUT].setVoltage(melOut[c], c);
+				if (!melChanged && std::fabs(melOut[c] - mLastPubMelOut[c]) > 1e-5f) {
 					melChanged = true;
 				}
 				if (std::fabs(qv - mLastExtMelOut[c]) > 1e-4f) {
@@ -1055,7 +1693,7 @@ struct XLimitChordScales : Module {
 			}
 		}
 		else {
-			// Built-in Seeded Generative Melody & Counterpoint Engine!
+			// Built-in Seeded Generative Melody & Counterpoint Engine (with Microtonal Slide, Ratchets & Legato Ties!)
 			const bool hasCp = (cpMode != CP_OFF);
 			melCh = hasCp ? 2 : 1;
 			outputs[MELODY_OUTPUT].setChannels(melCh);
@@ -1068,6 +1706,7 @@ struct XLimitChordScales : Module {
 				bool shouldTrig = false;
 				int sIdx = -1;
 				mPrevGenMelVolt = mGenMelVolt;
+				mRatchetRem = 0;
 				if (motion <= 0.02f) {
 					mGenMelVolt = ss.rootOct;
 					mGenMelScaleIdx = 0;
@@ -1087,7 +1726,29 @@ struct XLimitChordScales : Module {
 					}
 					mV1Active = shouldTrig;
 					if (shouldTrig) {
-						mMelGate.trigger(melGateDur);
+						const int rCnt = clkConnected
+							? computeRatchetCount(static_cast<uint32_t>(effSeed), melEvalCycle, melEvalStep, melEvalSubdiv, ratchetProb, motion)
+							: 1;
+						if (rCnt > 1) {
+							mRatchetPeriod = clamp(melStepSec / static_cast<float>(rCnt), 0.022f, 0.45f);
+							mRatchetGateDur = clamp(mRatchetPeriod * 0.62f, 0.012f, 0.35f);
+							mRatchetTimer = mRatchetPeriod;
+							mRatchetRem = rCnt - 1;
+							mRatchetStepCount = 0;
+							mMelGate.trigger(mRatchetGateDur);
+						}
+						else {
+							const float leap = std::fabs(mGenMelVolt - mPrevGenMelVolt);
+							const bool doTie = mGenMelInit && (mMelGate.remaining > 0.f)
+								&& shouldLegatoTie(static_cast<uint32_t>(effSeed), melEvalCycle, melEvalStep, melEvalSubdiv,
+									legatoTies, slideSec, leap, mSolved.equaveOct);
+							if (doTie) {
+								mMelGate.extend(melGateDur);
+							}
+							else {
+								mMelGate.trigger(melGateDur);
+							}
+						}
 					}
 				}
 				mGenMelInit = true;
@@ -1097,6 +1758,7 @@ struct XLimitChordScales : Module {
 					bool cpTrig = false;
 					bool cpSleep = false;
 					int cIdx = -1;
+					const float prevCpV = mCpMelVolt;
 					float cv = generateCounterpointNote(
 						activeScale, cpMode, harmonicLock, mSolved.tenneyMetric,
 						effWander, motion, sleepAmt, mSolved.equaveOct,
@@ -1113,9 +1775,43 @@ struct XLimitChordScales : Module {
 						mCpGate.off();
 					}
 					else if (cpTrig) {
-						mCpGate.trigger((cpMode == CP_BASS) ? bassGateDur : melGateDur);
+						const float cpDur = (cpMode == CP_BASS) ? bassGateDur : melGateDur;
+						const bool cpTie = mCpInit && (cpMode != CP_BASS) && (mCpGate.remaining > 0.f)
+							&& shouldLegatoTie(static_cast<uint32_t>(effSeed ^ 0x55Au), melEvalCycle, melEvalStep, melEvalSubdiv,
+								legatoTies, slideSec, std::fabs(mCpMelVolt - prevCpV), mSolved.equaveOct);
+						if (cpTie) {
+							mCpGate.extend(cpDur);
+						}
+						else {
+							mCpGate.trigger(cpDur);
+						}
 					}
 					mCpInit = true;
+				}
+			}
+			else if (mRatchetRem > 0) {
+				// Crisp intra-step Ratchet burst scheduler (optional melodic scale climb on Wander >= 20%!)
+				mRatchetTimer -= args.sampleTime;
+				if (mRatchetTimer <= 0.f) {
+					mRatchetRem--;
+					mRatchetStepCount++;
+					mRatchetTimer += mRatchetPeriod;
+					if (ratchetClimb && activeScale.noteCount > 1) {
+						int nextIdx = (std::max(0, mGenMelScaleIdx) + 1) % activeScale.noteCount;
+						// Prefer non-avoid tone on scale climb
+						if (((activeScale.avoidMask >> nextIdx) & 1u) != 0u) {
+							nextIdx = (nextIdx + 1) % activeScale.noteCount;
+						}
+						float baseOct = std::floor(mGenMelVolt / mSolved.equaveOct) * mSolved.equaveOct;
+						float cand = baseOct + activeScale.notes[nextIdx].oct;
+						if (cand <= mGenMelVolt + 1e-4f) cand += mSolved.equaveOct;
+						if (cand <= 1.45f * mSolved.equaveOct) {
+							mGenMelVolt = cand;
+							mGenMelScaleIdx = nextIdx;
+							mGenMelLastScaleIdx = nextIdx;
+						}
+					}
+					mMelGate.trigger(mRatchetGateDur);
 				}
 			}
 			else if (hasCp && !mCpInit) {
@@ -1139,13 +1835,30 @@ struct XLimitChordScales : Module {
 			const bool g1 = mMelGate.process(args.sampleTime);
 			const bool g2 = hasCp ? mCpGate.process(args.sampleTime) : false;
 
-			melOut[0] = mGenMelVolt;
-			outputs[MELODY_OUTPUT].setVoltage(mGenMelVolt, 0);
+			// Apply silky microtonal Slide / Portamento on Voice 1 & Voice 2
+			auto applyMelSlew = [&](int ch, float target) -> float {
+				if (slideSec <= 0.001f || !mSlewMelInit[ch]) {
+					mSlewMel[ch] = target;
+					mSlewMelInit[ch] = true;
+					return target;
+				}
+				const float diff = target - mSlewMel[ch];
+				if (std::fabs(diff) > 1e-4f) {
+					mSlewMel[ch] += diff * slewAlpha;
+				}
+				else {
+					mSlewMel[ch] = target;
+				}
+				return mSlewMel[ch];
+			};
+
+			melOut[0] = applyMelSlew(0, mGenMelVolt);
+			outputs[MELODY_OUTPUT].setVoltage(melOut[0], 0);
 			outputs[MELODY_TRIG_OUTPUT].setChannels(melCh);
 			outputs[MELODY_TRIG_OUTPUT].setVoltage(g1 ? 10.f : 0.f, 0);
 			if (hasCp) {
-				melOut[1] = mCpMelVolt;
-				outputs[MELODY_OUTPUT].setVoltage(mCpMelVolt, 1);
+				melOut[1] = applyMelSlew(1, mCpMelVolt);
+				outputs[MELODY_OUTPUT].setVoltage(melOut[1], 1);
 				outputs[MELODY_TRIG_OUTPUT].setVoltage(g2 ? 10.f : 0.f, 1);
 				cpMelScaleIdx = mCpSleeping ? -1 : mCpScaleIdx;
 				melGateConn = clkConnected;
@@ -1167,9 +1880,9 @@ struct XLimitChordScales : Module {
 			mUiActiveMelOct.store(firstMelOct, std::memory_order_relaxed);
 		}
 
-		// 3. Publish Expander messages on both sides for X-Limit Monzo VCO (0-sample latency!)
-		if (ctrlTick || stepChanged || melChanged) {
-			publishExpanders(tuning, tenneyMetric, ss, mActiveChordVolts, melCh, melOut, melGateConn, melActiveMask);
+		// 3. Publish Expander messages on both sides for X-Limit Monzo VCO (0-sample latency + smooth glide!)
+		if (ctrlTick || stepChanged || melChanged || chordSlewing) {
+			publishExpanders(tuning, tenneyMetric, ss, outChordVolts, melCh, melOut, melGateConn, melActiveMask);
 			mLastPubMelCh = melCh;
 			for (int c = 0; c < melCh; c++) {
 				mLastPubMelOut[c] = melOut[c];
@@ -1249,6 +1962,9 @@ struct ChordGraphContent : Widget {
 	int mPolyPreset = 0;
 	int mPolyStep = 0;
 	int mSleepPct = 0;
+	int mSlidePreset = 0;
+	int mRatchetPreset = 0;
+	int mHoverPill = -1;
 
 	void draw(const DrawArgs& args) override {
 		const float w = box.size.x;
@@ -1657,11 +2373,11 @@ struct ChordGraphContent : Widget {
 
 			// Center-left: live scale tones (Voice 1 = bright cyan + top dot; Voice 2 Counterpoint = rose + bottom dot!)
 			const bool isBp = (mSolved.tuning == TUNING_BP);
-			const float noteStartX = mm2px(61.5f);
+			const float noteStartX = mm2px(56.5f);
 			float nx = noteStartX;
-			nvgFontSize(args.vg, 7.6f);
+			nvgFontSize(args.vg, 7.3f);
 			nvgTextAlign(args.vg, NVG_ALIGN_LEFT | NVG_ALIGN_BOTTOM);
-			for (int i = 0; i < activeScale.noteCount && nx < mm2px(97.5f); i++) {
+			for (int i = 0; i < activeScale.noteCount && nx < mm2px(83.5f); i++) {
 				const bool isChord = ((activeScale.chordMask >> i) & 1u) != 0u;
 				const bool isChanged = ((activeStep.changedNoteMask >> i) & 1u) != 0u;
 				const bool isMel = (i == mActiveMelIdx);
@@ -1678,70 +2394,112 @@ struct ChordGraphContent : Widget {
 				const float midX = 0.5f * (nx + endX);
 				if (isMel) {
 					nvgBeginPath(args.vg);
-					nvgCircle(args.vg, midX, h - mm2px(5.55f), mm2px(0.38f));
+					nvgCircle(args.vg, midX, h - mm2px(5.55f), mm2px(0.36f));
 					nvgFillColor(args.vg, nvgRGBA(130, 255, 245, 255));
 					nvgFill(args.vg);
 				}
 				if (isCp) {
 					nvgBeginPath(args.vg);
-					nvgCircle(args.vg, midX, h - mm2px(1.05f), mm2px(0.38f));
+					nvgCircle(args.vg, midX, h - mm2px(1.05f), mm2px(0.36f));
 					nvgFillColor(args.vg, nvgRGBA(255, 120, 210, 255));
 					nvgFill(args.vg);
 				}
-				nx = endX + mm2px(1.45f);
+				nx = endX + mm2px(1.20f);
 			}
 
-			// 3 Interactive OLED Glass Pills: Counterpoint, Polymeter, Sleep (click to cycle!)
+			// 5 Interactive OLED Glass Pills: CP, POLY, SLP, SLD (Slide), RTC (Ratchet) — Left-click: cycle, Right-click: menu!
 			const float btnY = h - mm2px(5.65f);
 			const float btnH = mm2px(4.35f);
-			auto drawHudPill = [&](float xMm, float wMm, const char* txt, bool active, NVGcolor accent) {
+			auto drawHudPill = [&](int pillIdx, float xMm, float wMm, const char* txt, bool active, NVGcolor accent) {
 				const float bx = mm2px(xMm);
 				const float bw = mm2px(wMm);
+				const bool hov = (mHoverPill == pillIdx);
 				nvgBeginPath(args.vg);
 				nvgRoundedRect(args.vg, bx, btnY, bw, btnH, mm2px(0.95f));
 				nvgFillColor(args.vg, active
-					? nvgRGBA(static_cast<unsigned char>(accent.r * 255), static_cast<unsigned char>(accent.g * 255), static_cast<unsigned char>(accent.b * 255), 42)
-					: (mIsDark ? nvgRGBA(36, 16, 62, 130) : nvgRGBA(34, 48, 72, 135)));
+					? nvgRGBA(static_cast<unsigned char>(accent.r * 255), static_cast<unsigned char>(accent.g * 255), static_cast<unsigned char>(accent.b * 255), hov ? 70 : 42)
+					: (hov
+						? (mIsDark ? nvgRGBA(72, 34, 118, 175) : nvgRGBA(58, 82, 118, 180))
+						: (mIsDark ? nvgRGBA(36, 16, 62, 130) : nvgRGBA(34, 48, 72, 135))));
 				nvgFill(args.vg);
 				nvgStrokeColor(args.vg, active
-					? nvgRGBA(static_cast<unsigned char>(accent.r * 255), static_cast<unsigned char>(accent.g * 255), static_cast<unsigned char>(accent.b * 255), 210)
-					: (mIsDark ? nvgRGBA(165, 115, 225, 90) : nvgRGBA(140, 180, 230, 95)));
-				nvgStrokeWidth(args.vg, active ? 0.9f : 0.65f);
+					? nvgRGBA(static_cast<unsigned char>(accent.r * 255), static_cast<unsigned char>(accent.g * 255), static_cast<unsigned char>(accent.b * 255), hov ? 255 : 210)
+					: (hov
+						? (mIsDark ? nvgRGBA(215, 175, 255, 195) : nvgRGBA(190, 220, 255, 200))
+						: (mIsDark ? nvgRGBA(165, 115, 225, 90) : nvgRGBA(140, 180, 230, 95))));
+				nvgStrokeWidth(args.vg, (active || hov) ? 0.95f : 0.65f);
 				nvgStroke(args.vg);
 
-				nvgFontSize(args.vg, 6.7f);
+				nvgFontSize(args.vg, 6.2f);
 				nvgTextAlign(args.vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 				nvgFillColor(args.vg, active
 					? nvgRGBA(static_cast<unsigned char>(std::min(255.f, accent.r * 255.f + 35.f)),
 						static_cast<unsigned char>(std::min(255.f, accent.g * 255.f + 35.f)),
 						static_cast<unsigned char>(std::min(255.f, accent.b * 255.f + 35.f)), 255)
-					: (mIsDark ? nvgRGBA(200, 175, 235, 175) : nvgRGBA(190, 215, 245, 185)));
+					: (hov ? nvgRGBA(240, 230, 255, 245) : (mIsDark ? nvgRGBA(200, 175, 235, 175) : nvgRGBA(190, 215, 245, 185))));
 				nvgText(args.vg, bx + bw * 0.5f, btnY + btnH * 0.52f, txt, nullptr);
 			};
 
-			static const char* cpTag[NUM_CP_MODES] = {"CP:OFF", "CP:CNTR", "CP:HARM", "CP:BASS"};
-			drawHudPill(99.5f, 13.8f, cpTag[clamp(mCpMode, 0, NUM_CP_MODES - 1)], mCpMode != CP_OFF, nvgRGB(255, 115, 200));
+			static const char* cpTag[NUM_CP_MODES] = {"CP:OFF", "CP:CNT", "CP:HRM", "CP:BAS"};
+			drawHudPill(0, 84.8f, 11.4f, cpTag[clamp(mCpMode, 0, NUM_CP_MODES - 1)], mCpMode != CP_OFF, nvgRGB(255, 115, 200));
 
 			char polyTxt[16];
 			const int pLen = POLY_LEN_PRESETS[clamp(mPolyPreset, 0, NUM_POLY_PRESETS - 1)];
 			if (pLen <= 0) {
-				std::snprintf(polyTxt, sizeof(polyTxt), "POLY:SY");
+				std::snprintf(polyTxt, sizeof(polyTxt), "PLY:SY");
 			}
 			else {
 				std::snprintf(polyTxt, sizeof(polyTxt), "P:%d/%d", (mPolyStep % pLen) + 1, pLen);
 			}
-			drawHudPill(114.3f, 13.8f, polyTxt, pLen > 0, nvgRGB(105, 248, 195));
+			drawHudPill(1, 97.0f, 11.4f, polyTxt, pLen > 0, nvgRGB(105, 248, 195));
 
 			char slpTxt[16];
 			std::snprintf(slpTxt, sizeof(slpTxt), "SLP:%d%%", mSleepPct);
-			drawHudPill(129.1f, 12.6f, slpTxt, mSleepPct > 0, nvgRGB(255, 204, 82));
+			drawHudPill(2, 109.2f, 11.0f, slpTxt, mSleepPct > 0, nvgRGB(255, 204, 82));
 
-			nvgFontSize(args.vg, 7.6f);
+			char sldTxt[16];
+			if (mSlidePreset <= 0) std::snprintf(sldTxt, sizeof(sldTxt), "SLD:0");
+			else std::snprintf(sldTxt, sizeof(sldTxt), "SLD:%d", mSlidePreset);
+			drawHudPill(3, 121.0f, 11.2f, sldTxt, mSlidePreset > 0, nvgRGB(105, 205, 255));
+
+			char rtcTxt[16];
+			std::snprintf(rtcTxt, sizeof(rtcTxt), "RTC:%d%%", mRatchetPreset);
+			drawHudPill(4, 133.0f, 11.2f, rtcTxt, mRatchetPreset > 0, nvgRGB(255, 140, 88));
+
+			nvgFontSize(args.vg, 7.2f);
 			nvgTextAlign(args.vg, NVG_ALIGN_RIGHT | NVG_ALIGN_BOTTOM);
 			nvgFillColor(args.vg, mIsDark ? nvgRGBA(225, 195, 255, 220) : nvgRGBA(205, 225, 250, 220));
 			char rightHud[32];
 			std::snprintf(rightHud, sizeof(rightHud), "d=%d HD=%.1f", mSolved.totalChangedNotes, mSolved.totalTenneyCost);
-			nvgText(args.vg, w - mm2px(3.4f), h - mm2px(1.8f), rightHud, nullptr);
+			nvgText(args.vg, w - mm2px(3.2f), h - mm2px(1.8f), rightHud, nullptr);
+		}
+	}
+};
+
+// Reusable native VCV Rack 2 dynamic hover tooltip helper for custom OLED widgets
+struct DynamicTooltip {
+	ui::Tooltip* tip = nullptr;
+
+	~DynamicTooltip() {
+		clear();
+	}
+
+	void setText(const std::string& t) {
+		if (!settings::tooltips || t.empty() || !APP || !APP->scene) {
+			clear();
+			return;
+		}
+		if (!tip) {
+			tip = new ui::Tooltip;
+			APP->scene->addChild(tip);
+		}
+		tip->text = t;
+	}
+
+	void clear() {
+		if (tip) {
+			tip->requestDelete();
+			tip = nullptr;
 		}
 	}
 };
@@ -1752,6 +2510,7 @@ struct ChordGraphDisplay : Widget {
 	ChordGraphBezel* mBezel = nullptr;
 	OledLightFramebuffer* mContentFb = nullptr;
 	ChordGraphContent* mContent = nullptr;
+	DynamicTooltip mTooltip;
 
 	bool mInit = false;
 	bool mLastDark = true;
@@ -1767,6 +2526,9 @@ struct ChordGraphDisplay : Widget {
 	int mLastPolyPreset = -1;
 	int mLastPolyStep = -1;
 	int mLastSleepPct = -1;
+	int mLastSlidePreset = -1;
+	int mLastRatchetPreset = -1;
+	int mLastHoverPill = -1;
 
 	ChordGraphDisplay() {
 		box.size = mm2px(Vec(163.52f, 72.0f));
@@ -1803,31 +2565,291 @@ struct ChordGraphDisplay : Widget {
 		mContentFb->setDirty();
 	}
 
+	int hitTestHudPill(Vec pos) const {
+		if (pos.y < box.size.y - mm2px(6.4f)) return -1;
+		const float xMm = pos.x / mm2px(1.f);
+		if (xMm >= 84.4f && xMm <= 96.6f) return 0; // CP
+		if (xMm >= 96.7f && xMm <= 108.8f) return 1; // PLY
+		if (xMm >= 108.9f && xMm <= 120.6f) return 2; // SLP
+		if (xMm >= 120.7f && xMm <= 132.6f) return 3; // SLD
+		if (xMm >= 132.7f && xMm <= 144.6f) return 4; // RTC
+		return -1;
+	}
+
+	void openHudPillMenu(int pill) {
+		if (!mModule) return;
+		XLimitChordScales* mod = mModule;
+		ui::Menu* menu = createMenu();
+		if (pill == 0) {
+			menu->addChild(createMenuLabel("Counterpoint Voice (Ch 2 on Mel & M-Gate)"));
+			static const char* cpNames[NUM_CP_MODES] = {
+				"Off (1-voice solo melody)",
+				"Contrary Motion (2-voice poly Mel)",
+				"Consonant Harmony (2-voice poly Mel)",
+				"Counterpoint Bass (2-voice poly Mel)"
+			};
+			for (int i = 0; i < NUM_CP_MODES; i++) {
+				menu->addChild(createCheckMenuItem(cpNames[i], "",
+					[=]() { return static_cast<int>(std::round(mod->params[XLimitChordScales::CP_MODE_PARAM].getValue())) == i; },
+					[=]() { mod->params[XLimitChordScales::CP_MODE_PARAM].setValue(static_cast<float>(i)); }
+				));
+			}
+			menu->addChild(new MenuSeparator);
+			menu->addChild(createBoolMenuItem("Harmonic Lock (Tenney consonance)", "",
+				[=]() { return mod->params[XLimitChordScales::HARMONIC_LOCK_PARAM].getValue() >= 0.5f; },
+				[=](bool v) { mod->params[XLimitChordScales::HARMONIC_LOCK_PARAM].setValue(v ? 1.f : 0.f); }
+			));
+		}
+		else if (pill == 1) {
+			menu->addChild(createMenuLabel("Polymetric Melody Loop Length"));
+			static const char* polyNames[NUM_POLY_PRESETS] = {
+				"Sync (Follow Chords)", "3 steps", "5 steps", "7 steps", "8 steps",
+				"9 steps", "11 steps", "13 steps", "16 steps"
+			};
+			for (int i = 0; i < NUM_POLY_PRESETS; i++) {
+				menu->addChild(createCheckMenuItem(polyNames[i], "",
+					[=]() { return static_cast<int>(std::round(mod->params[XLimitChordScales::POLY_LEN_PARAM].getValue())) == i; },
+					[=]() { mod->params[XLimitChordScales::POLY_LEN_PARAM].setValue(static_cast<float>(i)); }
+				));
+			}
+			menu->addChild(new MenuSeparator);
+			static const char* mclkNames[NUM_MCLK_MODES] = {
+				"Auto (from Motion fader)", "/4 (Quarter speed)", "/3 (Triplet slow)",
+				"/2 (Half speed)", "1x (Beat)", "x2 (Eighths)", "x3 (Triplets)", "x4 (Sixteenths)"
+			};
+			const int curClk = clamp(static_cast<int>(std::round(mod->params[XLimitChordScales::MEL_CLK_PARAM].getValue())), 0, NUM_MCLK_MODES - 1);
+			menu->addChild(createSubmenuItem("Melody clock rate", mclkNames[curClk], [=](Menu* m) {
+				for (int i = 0; i < NUM_MCLK_MODES; i++) {
+					m->addChild(createCheckMenuItem(mclkNames[i], "",
+						[=]() { return static_cast<int>(std::round(mod->params[XLimitChordScales::MEL_CLK_PARAM].getValue())) == i; },
+						[=]() { mod->params[XLimitChordScales::MEL_CLK_PARAM].setValue(static_cast<float>(i)); }
+					));
+				}
+			}));
+		}
+		else if (pill == 2) {
+			menu->addChild(createMenuLabel("Organic Sleep / Breathing"));
+			static const int pcts[5] = {0, 25, 50, 75, 90};
+			for (int p : pcts) {
+				menu->addChild(createCheckMenuItem(string::f("%d%%", p), p == 0 ? "Off" : "",
+					[=]() { return std::abs(static_cast<int>(std::round(mod->params[XLimitChordScales::SLEEP_PARAM].getValue() * 100.f)) - p) <= 5; },
+					[=]() { mod->params[XLimitChordScales::SLEEP_PARAM].setValue(static_cast<float>(p) * 0.01f); }
+				));
+			}
+			menu->addChild(new MenuSeparator);
+			const int curM = clamp(static_cast<int>(std::round(mod->params[XLimitChordScales::MEL_GATE_LEN_PARAM].getValue() * 100.f)), 10, 98);
+			menu->addChild(createSubmenuItem("Melody gate length (M-Gate)", string::f("%d%%", curM), [=](Menu* m) {
+				static const int gPcts[4] = {25, 50, 70, 90};
+				static const char* gTag[4] = {"Staccato", "", "Default", "Legato"};
+				for (int i = 0; i < 4; i++) {
+					const int gp = gPcts[i];
+					m->addChild(createCheckMenuItem(string::f("%d%%", gp), gTag[i],
+						[=]() { return std::abs(static_cast<int>(std::round(mod->params[XLimitChordScales::MEL_GATE_LEN_PARAM].getValue() * 100.f)) - gp) <= 5; },
+						[=]() { mod->params[XLimitChordScales::MEL_GATE_LEN_PARAM].setValue(static_cast<float>(gp) * 0.01f); }
+					));
+				}
+			}));
+			const int curC = clamp(static_cast<int>(std::round(mod->params[XLimitChordScales::CHORD_GATE_LEN_PARAM].getValue() * 100.f)), 10, 98);
+			menu->addChild(createSubmenuItem("Chord gate length (C-Gate)", string::f("%d%%", curC), [=](Menu* m) {
+				static const int cPcts[4] = {25, 50, 85, 98};
+				static const char* cTag[4] = {"Staccato", "", "Default", "Legato"};
+				for (int i = 0; i < 4; i++) {
+					const int cp = cPcts[i];
+					m->addChild(createCheckMenuItem(string::f("%d%%", cp), cTag[i],
+						[=]() { return std::abs(static_cast<int>(std::round(mod->params[XLimitChordScales::CHORD_GATE_LEN_PARAM].getValue() * 100.f)) - cp) <= 5; },
+						[=]() { mod->params[XLimitChordScales::CHORD_GATE_LEN_PARAM].setValue(static_cast<float>(cp) * 0.01f); }
+					));
+				}
+			}));
+		}
+		else if (pill == 3) {
+			menu->addChild(createMenuLabel("Microtonal Slide / Portamento"));
+			static const char* sldNames[NUM_SLIDE_PRESETS] = {"Off (0 ms)", "Subtle (35 ms)", "Medium (85 ms)", "Lush (180 ms)"};
+			for (int i = 0; i < NUM_SLIDE_PRESETS; i++) {
+				const float tv = SLIDE_TIME_SEC[i];
+				menu->addChild(createCheckMenuItem(sldNames[i], "",
+					[=]() { return std::fabs(mod->params[XLimitChordScales::SLIDE_PARAM].getValue() - tv) < 0.012f; },
+					[=]() { mod->params[XLimitChordScales::SLIDE_PARAM].setValue(tv); }
+				));
+			}
+			menu->addChild(new MenuSeparator);
+			menu->addChild(createBoolMenuItem("Chord glide (apply slide to Chord Out)", "",
+				[=]() { return mod->params[XLimitChordScales::CHORD_GLIDE_PARAM].getValue() >= 0.5f; },
+				[=](bool v) { mod->params[XLimitChordScales::CHORD_GLIDE_PARAM].setValue(v ? 1.f : 0.f); }
+			));
+			menu->addChild(createBoolMenuItem("Legato melody ties (bind slurred notes)", "",
+				[=]() { return mod->params[XLimitChordScales::LEGATO_TIES_PARAM].getValue() >= 0.5f; },
+				[=](bool v) { mod->params[XLimitChordScales::LEGATO_TIES_PARAM].setValue(v ? 1.f : 0.f); }
+			));
+		}
+		else if (pill == 4) {
+			menu->addChild(createMenuLabel("Ratchet Bursts (2x-4x)"));
+			static const char* rtcNames[NUM_RATCHET_PRESETS] = {"Off (0%)", "Subtle (20%)", "Lively (45%)", "Dense (75%)"};
+			for (int i = 0; i < NUM_RATCHET_PRESETS; i++) {
+				const float rv = RATCHET_PROB_PRESETS[i];
+				menu->addChild(createCheckMenuItem(rtcNames[i], "",
+					[=]() { return std::fabs(mod->params[XLimitChordScales::RATCHET_PARAM].getValue() - rv) < 0.05f; },
+					[=]() { mod->params[XLimitChordScales::RATCHET_PARAM].setValue(rv); }
+				));
+			}
+			menu->addChild(new MenuSeparator);
+			menu->addChild(createBoolMenuItem("Ratchet scale climb (arpeggiate bursts)", "",
+				[=]() { return mod->params[XLimitChordScales::RATCHET_CLIMB_PARAM].getValue() >= 0.5f; },
+				[=](bool v) { mod->params[XLimitChordScales::RATCHET_CLIMB_PARAM].setValue(v ? 1.f : 0.f); }
+			));
+		}
+	}
+
+	void updateHoverTooltip(Vec pos) {
+		const int pill = hitTestHudPill(pos);
+		if (pill != mLastHoverPill) {
+			mLastHoverPill = pill;
+			mContent->mHoverPill = pill;
+			mContentFb->setDirty();
+		}
+		if (!mModule) {
+			mTooltip.clear();
+			return;
+		}
+		if (pill == 0) {
+			static const char* cpLong[NUM_CP_MODES] = {"Off (Solo)", "Contrary Motion", "Consonant Harmony", "Counterpoint Bass"};
+			int v = clamp(static_cast<int>(std::round(mModule->params[XLimitChordScales::CP_MODE_PARAM].getValue())), 0, NUM_CP_MODES - 1);
+			mTooltip.setText(string::f("Counterpoint Voice (Ch 2): %s\nLeft-click: cycle | Right-click: options & Harmonic Lock", cpLong[v]));
+			return;
+		}
+		if (pill == 1) {
+			int pre = clamp(static_cast<int>(std::round(mModule->params[XLimitChordScales::POLY_LEN_PARAM].getValue())), 0, NUM_POLY_PRESETS - 1);
+			int pLen = POLY_LEN_PRESETS[pre];
+			std::string lenStr = (pLen <= 0) ? "Sync (Follow Chords)" : string::f("%d-step polymetric loop", pLen);
+			mTooltip.setText(string::f("Polymeter: %s\nLeft-click: cycle length | Right-click: length & clock rate", lenStr.c_str()));
+			return;
+		}
+		if (pill == 2) {
+			int pct = clamp(static_cast<int>(std::round(mModule->params[XLimitChordScales::SLEEP_PARAM].getValue() * 100.f)), 0, 100);
+			mTooltip.setText(string::f("Organic Sleep / Breathing: %d%%\nLeft-click: cycle | Right-click: sleep & gate lengths", pct));
+			return;
+		}
+		if (pill == 3) {
+			int ms = clamp(static_cast<int>(std::round(mModule->params[XLimitChordScales::SLIDE_PARAM].getValue() * 1000.f)), 0, 250);
+			mTooltip.setText(string::f("Microtonal Slide / Portamento: %d ms\nLeft-click: cycle | Right-click: chord glide & legato ties", ms));
+			return;
+		}
+		if (pill == 4) {
+			int pct = clamp(static_cast<int>(std::round(mModule->params[XLimitChordScales::RATCHET_PARAM].getValue() * 100.f)), 0, 100);
+			mTooltip.setText(string::f("Ratchet Bursts (2x-4x): %d%%\nLeft-click: cycle | Right-click: rate & scale climb", pct));
+			return;
+		}
+
+		// Hovering over graph columns / scale pills
+		const auto& solved = mContent->mSolved;
+		const int L = std::max(1, std::min(solved.length, CS_MAX_STEPS));
+		const bool showLoop = solved.loopMode && (L >= 2);
+		const float padX = mm2px(showLoop ? 5.2f : 3.6f);
+		const float topY = mm2px(10.6f);
+		const float botY = showLoop ? (box.size.y - mm2px(12.0f)) : (box.size.y - mm2px(8.0f));
+		const float plotW = box.size.x - 2.f * padX;
+		const float plotH = botY - topY;
+		const float colW = plotW / static_cast<float>(L);
+
+		if (pos.x >= padX && pos.x <= box.size.x - padX && pos.y < botY) {
+			const int col = clamp(static_cast<int>(std::floor(((pos.x - padX) / plotW) * static_cast<float>(L))), 0, L - 1);
+			const auto& ss = solved.steps[col];
+			static constexpr int MAX_VIS = 6;
+			const int kCnt = std::min(ss.candCount, MAX_VIS);
+			const bool drawPills = (L <= 10);
+			const float pillW = drawPills ? std::min(mm2px(26.0f), colW * 0.74f) : mm2px(4.8f);
+			const float pillH = mm2px(L <= 6 ? 5.4f : 4.7f);
+			const float cx = padX + (static_cast<float>(col) + 0.5f) * colW;
+			if (kCnt > 0 && std::fabs(pos.x - cx) <= pillW * 0.5f + mm2px(0.6f)) {
+				for (int k = 0; k < kCnt; k++) {
+					const float frac = (kCnt == 1) ? 0.5f : (static_cast<float>(k) / static_cast<float>(kCnt - 1));
+					const float py = topY + mm2px(3.2f) + frac * (plotH - mm2px(6.4f));
+					if (std::fabs(pos.y - py) <= pillH * 0.5f + mm2px(0.5f)) {
+						int candIdx = (ss.chosenIdx >= kCnt && k == kCnt - 1) ? ss.chosenIdx : k;
+						candIdx = clamp(candIdx, 0, ss.candCount - 1);
+						const bool isPinned = (ss.pinnedIdx == candIdx);
+						mTooltip.setText(string::f("Step %d: %s (%s)%s\nClick: %s | Shift+Click: jump playhead",
+							col + 1, ss.cands[candIdx].name, ss.cands[candIdx].parentName,
+							isPinned ? " [PINNED]" : "", isPinned ? "unpin scale" : "pin scale"));
+						return;
+					}
+				}
+			}
+			static const char* stgNames[NUM_STAGE_MODES] = {"Play", "Repeat", "Hold", "Skip"};
+			mTooltip.setText(string::f("Step %d: %s (%d %s, %d%%, %s)\nClick: select step to edit | Shift+Click: jump playhead",
+				col + 1, ss.chordLabel, ss.beats, ss.beats == 1 ? "beat" : "beats",
+				static_cast<int>(std::round(ss.prob * 100.f)),
+				stgNames[clamp(ss.stageMode, 0, NUM_STAGE_MODES - 1)]));
+			return;
+		}
+		mTooltip.clear();
+	}
+
+	void onHover(const event::Hover& e) override {
+		updateHoverTooltip(e.pos);
+		e.consume(this);
+		Widget::onHover(e);
+	}
+
+	void onLeave(const event::Leave& e) override {
+		mTooltip.clear();
+		if (mLastHoverPill != -1) {
+			mLastHoverPill = -1;
+			mContent->mHoverPill = -1;
+			mContentFb->setDirty();
+		}
+		Widget::onLeave(e);
+	}
+
 	void onButton(const event::Button& e) override {
+		if (mModule && e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_RIGHT) {
+			const int pill = hitTestHudPill(e.pos);
+			if (pill >= 0) {
+				mTooltip.clear();
+				openHudPillMenu(pill);
+				e.consume(this);
+				return;
+			}
+		}
 		if (mModule && e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
-			// Check the 3 interactive HUD pills along the bottom bar first!
-			const float btnTop = box.size.y - mm2px(6.4f);
-			if (e.pos.y >= btnTop) {
-				const float xMm = e.pos.x / mm2px(1.f);
-				if (xMm >= 99.0f && xMm <= 113.8f) {
-					int cur = clamp(static_cast<int>(std::round(mModule->params[XLimitChordScales::CP_MODE_PARAM].getValue())), 0, NUM_CP_MODES - 1);
-					mModule->params[XLimitChordScales::CP_MODE_PARAM].setValue(static_cast<float>((cur + 1) % NUM_CP_MODES));
-					e.consume(this);
-					return;
-				}
-				if (xMm >= 113.9f && xMm <= 128.6f) {
-					int cur = clamp(static_cast<int>(std::round(mModule->params[XLimitChordScales::POLY_LEN_PARAM].getValue())), 0, NUM_POLY_PRESETS - 1);
-					mModule->params[XLimitChordScales::POLY_LEN_PARAM].setValue(static_cast<float>((cur + 1) % NUM_POLY_PRESETS));
-					e.consume(this);
-					return;
-				}
-				if (xMm >= 128.7f && xMm <= 142.2f) {
-					const float cur = mModule->params[XLimitChordScales::SLEEP_PARAM].getValue();
-					const float next = (cur < 0.12f) ? 0.25f : ((cur < 0.37f) ? 0.50f : ((cur < 0.62f) ? 0.75f : 0.f));
-					mModule->params[XLimitChordScales::SLEEP_PARAM].setValue(next);
-					e.consume(this);
-					return;
-				}
+			const int pill = hitTestHudPill(e.pos);
+			if (pill == 0) {
+				int cur = clamp(static_cast<int>(std::round(mModule->params[XLimitChordScales::CP_MODE_PARAM].getValue())), 0, NUM_CP_MODES - 1);
+				mModule->params[XLimitChordScales::CP_MODE_PARAM].setValue(static_cast<float>((cur + 1) % NUM_CP_MODES));
+				updateHoverTooltip(e.pos);
+				e.consume(this);
+				return;
+			}
+			if (pill == 1) {
+				int cur = clamp(static_cast<int>(std::round(mModule->params[XLimitChordScales::POLY_LEN_PARAM].getValue())), 0, NUM_POLY_PRESETS - 1);
+				mModule->params[XLimitChordScales::POLY_LEN_PARAM].setValue(static_cast<float>((cur + 1) % NUM_POLY_PRESETS));
+				updateHoverTooltip(e.pos);
+				e.consume(this);
+				return;
+			}
+			if (pill == 2) {
+				const float cur = mModule->params[XLimitChordScales::SLEEP_PARAM].getValue();
+				const float next = (cur < 0.12f) ? 0.25f : ((cur < 0.37f) ? 0.50f : ((cur < 0.62f) ? 0.75f : 0.f));
+				mModule->params[XLimitChordScales::SLEEP_PARAM].setValue(next);
+				updateHoverTooltip(e.pos);
+				e.consume(this);
+				return;
+			}
+			if (pill == 3) {
+				const float cur = mModule->params[XLimitChordScales::SLIDE_PARAM].getValue();
+				const float next = (cur < 0.015f) ? 0.035f : ((cur < 0.060f) ? 0.085f : ((cur < 0.140f) ? 0.180f : 0.f));
+				mModule->params[XLimitChordScales::SLIDE_PARAM].setValue(next);
+				updateHoverTooltip(e.pos);
+				e.consume(this);
+				return;
+			}
+			if (pill == 4) {
+				const float cur = mModule->params[XLimitChordScales::RATCHET_PARAM].getValue();
+				const float next = (cur < 0.10f) ? 0.20f : ((cur < 0.35f) ? 0.45f : ((cur < 0.65f) ? 0.75f : 0.f));
+				mModule->params[XLimitChordScales::RATCHET_PARAM].setValue(next);
+				updateHoverTooltip(e.pos);
+				e.consume(this);
+				return;
 			}
 
 			const auto& solved = mContent->mSolved;
@@ -1907,10 +2929,13 @@ struct ChordGraphDisplay : Widget {
 			const int cpMode = clamp(static_cast<int>(std::round(mModule->params[XLimitChordScales::CP_MODE_PARAM].getValue())), 0, NUM_CP_MODES - 1);
 			const int polyPre = clamp(static_cast<int>(std::round(mModule->params[XLimitChordScales::POLY_LEN_PARAM].getValue())), 0, NUM_POLY_PRESETS - 1);
 			const int polySt = mModule->mUiPolyStep.load(std::memory_order_relaxed);
-			const int slpPct = clamp(static_cast<int>(std::round(mModule->params[XLimitChordScales::SLEEP_PARAM].getValue() * 100.f)), 0, 100);
+			const int slpPct = mModule->mUiEffSleepPct.load(std::memory_order_relaxed);
+			const int sldPre = mModule->mUiEffSlideMs.load(std::memory_order_relaxed);
+			const int rtcPre = mModule->mUiEffRatchetPct.load(std::memory_order_relaxed);
 			if (ps != mLastPlay || pb != mLastBeat || psc != mLastPlayScale || pw != mLastWandered
 				|| es != mLastEdit || melIdx != mLastMelIdx || cpIdx != mLastCpIdx
-				|| cpMode != mLastCpMode || polyPre != mLastPolyPreset || polySt != mLastPolyStep || slpPct != mLastSleepPct) {
+				|| cpMode != mLastCpMode || polyPre != mLastPolyPreset || polySt != mLastPolyStep
+				|| slpPct != mLastSleepPct || sldPre != mLastSlidePreset || rtcPre != mLastRatchetPreset) {
 				mContent->mPlayStep = ps;
 				mContent->mPlayBeat = pb;
 				mContent->mPlayScaleIdx = psc;
@@ -1922,6 +2947,8 @@ struct ChordGraphDisplay : Widget {
 				mContent->mPolyPreset = polyPre;
 				mContent->mPolyStep = polySt;
 				mContent->mSleepPct = slpPct;
+				mContent->mSlidePreset = sldPre;
+				mContent->mRatchetPreset = rtcPre;
 				mLastPlay = ps;
 				mLastBeat = pb;
 				mLastPlayScale = psc;
@@ -1933,6 +2960,8 @@ struct ChordGraphDisplay : Widget {
 				mLastPolyPreset = polyPre;
 				mLastPolyStep = polySt;
 				mLastSleepPct = slpPct;
+				mLastSlidePreset = sldPre;
+				mLastRatchetPreset = rtcPre;
 				dirty = true;
 			}
 		}
@@ -1947,12 +2976,52 @@ struct ChordGraphDisplay : Widget {
 	}
 };
 
-// Clickable Generative Seed OLED pill (shows "SEED 042" or "FRZ 042"; click to re-seed!)
+// Split Generative Seed + Live [A|B] Scene OLED pill (with native hover tooltips)
 struct SeedOledDisplay : Widget {
 	XLimitChordScales* mModule = nullptr;
+	DynamicTooltip mTooltip;
+	int mHoverZone = -1; // 1=Seed, 2=SceneA, 3=SceneB
 
 	SeedOledDisplay() {
 		box.size = mm2px(Vec(27.0f, 6.6f));
+	}
+
+	int hitTestZone(Vec pos) const {
+		const float xMm = pos.x / mm2px(1.f);
+		if (xMm < 16.8f) return 1; // SEED / FRZ
+		if (xMm < 21.9f) return 2; // Scene A
+		return 3; // Scene B
+	}
+
+	void updateTooltip(Vec pos) {
+		mHoverZone = hitTestZone(pos);
+		if (!mModule) {
+			mTooltip.clear();
+			return;
+		}
+		if (mHoverZone == 1) {
+			const int seedVal = mModule->mUiEffectiveSeed.load(std::memory_order_relaxed);
+			mTooltip.setText(string::f("Generative Seed: %03d\nLeft-click: roll new seed", seedVal));
+		}
+		else {
+			const int tgt = (mHoverZone == 2) ? 0 : 1;
+			const int cur = mModule->mActiveScene.load(std::memory_order_relaxed);
+			const char* status = (cur == tgt) ? "Active" : "Inactive";
+			mTooltip.setText(string::f("Scene %c (%s)\nClick: switch | Shift+Click: copy current here",
+				tgt == 0 ? 'A' : 'B', status));
+		}
+	}
+
+	void onHover(const event::Hover& e) override {
+		updateTooltip(e.pos);
+		e.consume(this);
+		Widget::onHover(e);
+	}
+
+	void onLeave(const event::Leave& e) override {
+		mHoverZone = -1;
+		mTooltip.clear();
+		Widget::onLeave(e);
 	}
 
 	void draw(const DrawArgs& args) override {
@@ -1968,12 +3037,51 @@ struct SeedOledDisplay : Widget {
 				const bool isDark = resolveModuleDark(mModule);
 				const bool frozen = mModule && (mModule->params[XLimitChordScales::FREEZE_PARAM].getValue() >= 0.5f);
 				const int seedVal = mModule ? mModule->mUiEffectiveSeed.load(std::memory_order_relaxed) : 42;
+				const int activeSc = mModule ? mModule->mActiveScene.load(std::memory_order_relaxed) : 0;
+
+				const float splitX = mm2px(16.8f);
+				const float h = box.size.y;
+
+				// Left half: SEED / FRZ readout
 				char buf[24];
 				std::snprintf(buf, sizeof(buf), "%s %03d", frozen ? "FRZ" : "SEED", seedVal);
 				const NVGcolor col = frozen
 					? nvgRGBA(120, 240, 255, 255)
-					: (isDark ? nvgRGBA(255, 214, 108, 250) : nvgRGBA(225, 240, 255, 250));
-				drawOledCenteredText(args.vg, font->handle, box.size.x * 0.5f, box.size.y * 0.5f, buf, 9.6f, col);
+					: (isDark ? nvgRGBA(255, 214, 108, mHoverZone == 1 ? 255 : 240) : nvgRGBA(225, 240, 255, 250));
+				drawOledCenteredText(args.vg, font->handle, splitX * 0.5f, h * 0.5f, buf, 8.0f, col);
+
+				// Vertical divider inside pill
+				nvgBeginPath(args.vg);
+				nvgMoveTo(args.vg, splitX, mm2px(1.0f));
+				nvgLineTo(args.vg, splitX, h - mm2px(1.0f));
+				nvgStrokeColor(args.vg, isDark ? nvgRGBA(185, 110, 255, 95) : nvgRGBA(150, 195, 245, 95));
+				nvgStrokeWidth(args.vg, 0.7f);
+				nvgStroke(args.vg);
+
+				// Right half: Live [A | B] Scene Switcher
+				const float cellW = (box.size.x - splitX - mm2px(0.8f)) * 0.5f;
+				for (int s = 0; s < 2; s++) {
+					const float cx = splitX + mm2px(0.4f) + (static_cast<float>(s) + 0.5f) * cellW;
+					const bool isAct = (activeSc == s);
+					const bool isHov = (mHoverZone == (s + 2));
+					if (isAct || isHov) {
+						nvgBeginPath(args.vg);
+						nvgRoundedRect(args.vg, cx - cellW * 0.44f, mm2px(1.0f), cellW * 0.88f, h - mm2px(2.0f), mm2px(0.8f));
+						nvgFillColor(args.vg, isAct
+							? (s == 0 ? nvgRGBA(255, 204, 82, isHov ? 70 : 46) : nvgRGBA(105, 248, 195, isHov ? 70 : 46))
+							: nvgRGBA(165, 120, 235, 45));
+						nvgFill(args.vg);
+						nvgStrokeColor(args.vg, isAct
+							? (s == 0 ? nvgRGBA(255, 204, 82, 225) : nvgRGBA(105, 248, 195, 225))
+							: nvgRGBA(205, 165, 255, 165));
+						nvgStrokeWidth(args.vg, 0.75f);
+						nvgStroke(args.vg);
+					}
+					const NVGcolor sCol = isAct
+						? (s == 0 ? nvgRGBA(255, 224, 130, 255) : nvgRGBA(140, 255, 210, 255))
+						: (isHov ? nvgRGBA(235, 220, 255, 240) : (isDark ? nvgRGBA(175, 145, 215, 150) : nvgRGBA(165, 195, 230, 160)));
+					drawOledCenteredText(args.vg, font->handle, cx, h * 0.5f, s == 0 ? "A" : "B", 8.0f, sCol);
+				}
 			}
 		}
 		Widget::drawLayer(args, layer);
@@ -1981,8 +3089,17 @@ struct SeedOledDisplay : Widget {
 
 	void onButton(const event::Button& e) override {
 		if (mModule && e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
-			const int nextSeed = static_cast<int>(random::u32() % 1000u);
-			mModule->params[XLimitChordScales::SEED_PARAM].setValue(static_cast<float>(nextSeed));
+			const int zone = hitTestZone(e.pos);
+			const bool isShift = (e.mods & GLFW_MOD_SHIFT) != 0;
+			if (zone == 1) {
+				const int nextSeed = static_cast<int>(random::u32() % 1000u);
+				mModule->params[XLimitChordScales::SEED_PARAM].setValue(static_cast<float>(nextSeed));
+			}
+			else {
+				const int tgt = (zone == 2) ? 0 : 1;
+				mModule->mPendingSceneCmd.store(isShift ? (tgt + 3) : (tgt + 1), std::memory_order_release);
+			}
+			updateTooltip(e.pos);
 			e.consume(this);
 			return;
 		}
@@ -2178,14 +3295,16 @@ struct XLimitChordScalesWidget : ModuleWidget {
 		addParam(qDrop);
 
 		static const char* dirShort[NUM_PLAY_DIRS] = {
-			"FORWARD", "REVERSE", "PENDULUM", "RANDOM", "DRUNK"
+			"FORWARD", "REVERSE", "PENDULUM", "RANDOM", "DRUNK", "TIDE", "GRAVITY"
 		};
 		static const char* dirMenu[NUM_PLAY_DIRS] = {
 			"Forward (1 -> Len)",
 			"Reverse (Len -> 1)",
 			"Pendulum (ping-pong)",
 			"Random step",
-			"Drunk walk (±1 step)"
+			"Drunk walk (±1 step)",
+			"Tide (expanding wave)",
+			"Gravity (tonic pull to step 1)"
 		};
 		CsDrop* dirDrop = createParamCentered<CsDrop>(mm2px(Vec(122.4f, 104.2f)), module, XLimitChordScales::DIR_PARAM);
 		dirDrop->configure(Vec(24.0f, 6.0f), XLimitChordScales::DIR_PARAM, NUM_PLAY_DIRS,
@@ -2206,108 +3325,102 @@ struct XLimitChordScalesWidget : ModuleWidget {
 			STAGE_PLAY, "Step stage mode", stgShort, stgMenu);
 		addParam(stgDrop);
 
-		// 4-Jack Out Box: Chord, C-Trg, Mel, M-Trg
-		addOutput(createOutputCentered<Port>(mm2px(Vec(145.9f, 111.5f)), module, XLimitChordScales::CHORD_OUTPUT));
-		addOutput(createOutputCentered<Port>(mm2px(Vec(159.9f, 111.5f)), module, XLimitChordScales::CHORD_TRIG_OUTPUT));
-		addOutput(createOutputCentered<Port>(mm2px(Vec(173.9f, 111.5f)), module, XLimitChordScales::MELODY_OUTPUT));
-		addOutput(createOutputCentered<Port>(mm2px(Vec(187.9f, 111.5f)), module, XLimitChordScales::MELODY_TRIG_OUTPUT));
+		// Harmonic Bias Knob (0% Diatonic -> 100% Colorful / Modal) right under the Chord-Scale Graph
+		addParam(createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(141.2f, 111.5f)), module, XLimitChordScales::COLOR_PARAM));
+
+		// 4-Jack Out Box: Chord, C-Gate, Mel, M-Gate
+		addOutput(createOutputCentered<Port>(mm2px(Vec(155.4f, 111.5f)), module, XLimitChordScales::CHORD_OUTPUT));
+		addOutput(createOutputCentered<Port>(mm2px(Vec(168.6f, 111.5f)), module, XLimitChordScales::CHORD_TRIG_OUTPUT));
+		addOutput(createOutputCentered<Port>(mm2px(Vec(181.8f, 111.5f)), module, XLimitChordScales::MELODY_OUTPUT));
+		addOutput(createOutputCentered<Port>(mm2px(Vec(195.0f, 111.5f)), module, XLimitChordScales::MELODY_TRIG_OUTPUT));
+
+		// === Column 3 (60 HP Flagship): Articulation & Performance (x = 232.5..300.2 mm) ===
+		// Row 1 (cy = 25.5 mm, aligned with SEED / Seed / Freeze): Counterpoint, Polymeter, Mel Clk OLED dropdowns
+		static const char* cpShort[NUM_CP_MODES] = {"OFF", "CONTRARY", "HARMONY", "BASS"};
+		static const char* cpMenu[NUM_CP_MODES] = {
+			"Off (1-voice solo melody)",
+			"Contrary Motion (2-voice poly Mel)",
+			"Consonant Harmony (2-voice poly Mel)",
+			"Counterpoint Bass (2-voice poly Mel)"
+		};
+		CsDrop* cpDrop = createParamCentered<CsDrop>(mm2px(Vec(244.0f, 25.5f)), module, XLimitChordScales::CP_MODE_PARAM);
+		cpDrop->configure(Vec(21.6f, 6.0f), XLimitChordScales::CP_MODE_PARAM, NUM_CP_MODES,
+			CP_OFF, "Counterpoint voice (Ch 2)", cpShort, cpMenu);
+		addParam(cpDrop);
+
+		static const char* polyShort[NUM_POLY_PRESETS] = {"SYNC", "3 ST", "5 ST", "7 ST", "8 ST", "9 ST", "11 ST", "13 ST", "16 ST"};
+		static const char* polyMenu[NUM_POLY_PRESETS] = {
+			"Sync (Follow Chords)", "3 steps", "5 steps", "7 steps", "8 steps",
+			"9 steps", "11 steps", "13 steps", "16 steps"
+		};
+		CsDrop* polyDrop = createParamCentered<CsDrop>(mm2px(Vec(267.6f, 25.5f)), module, XLimitChordScales::POLY_LEN_PARAM);
+		polyDrop->configure(Vec(21.6f, 6.0f), XLimitChordScales::POLY_LEN_PARAM, NUM_POLY_PRESETS,
+			0, "Polymetric melody loop", polyShort, polyMenu);
+		addParam(polyDrop);
+
+		static const char* mclkShort[NUM_MCLK_MODES] = {"AUTO", "/4", "/3", "/2", "1X", "X2", "X3", "X4"};
+		static const char* mclkMenu[NUM_MCLK_MODES] = {
+			"Auto (from Motion fader)", "/4 (Quarter speed)", "/3 (Triplet slow)",
+			"/2 (Half speed)", "1x (Beat)", "x2 (Eighths)", "x3 (Triplets)", "x4 (Sixteenths)"
+		};
+		CsDrop* mclkDrop = createParamCentered<CsDrop>(mm2px(Vec(290.0f, 25.5f)), module, XLimitChordScales::MEL_CLK_PARAM);
+		mclkDrop->configure(Vec(19.2f, 6.0f), XLimitChordScales::MEL_CLK_PARAM, NUM_MCLK_MODES,
+			MCLK_AUTO, "Melody clock rate", mclkShort, mclkMenu);
+		addParam(mclkDrop);
+
+		// Row 2 (cy = 50.0 mm, aligned with Beats/Prob/Wander/Motion): 3 Cosmic Articulation Faders + 2x2 LED Mode Toggles
+		auto* sSleep = createParamCentered<Slider>(mm2px(Vec(239.5f, 50.0f)), module, XLimitChordScales::SLEEP_PARAM);
+		sSleep->configure(Vec(7.6f, 22.2f), nvgRGB(255, 204, 78), nvgRGB(235, 165, 30), 0.f, 5);
+		addParam(sSleep);
+
+		auto* sSlide = createParamCentered<Slider>(mm2px(Vec(253.5f, 50.0f)), module, XLimitChordScales::SLIDE_PARAM);
+		sSlide->configure(Vec(7.6f, 22.2f), nvgRGB(105, 205, 255), nvgRGB(40, 145, 230), 0.f, 5);
+		addParam(sSlide);
+
+		auto* sRatchet = createParamCentered<Slider>(mm2px(Vec(267.5f, 50.0f)), module, XLimitChordScales::RATCHET_PARAM);
+		sRatchet->configure(Vec(7.6f, 22.2f), nvgRGB(255, 140, 88), nvgRGB(230, 95, 45), 0.f, 5);
+		addParam(sRatchet);
+
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<GreenLight>>>(
+			mm2px(Vec(282.0f, 44.2f)), module, XLimitChordScales::HARMONIC_LOCK_PARAM, XLimitChordScales::LOCK_LIGHT));
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<BlueLight>>>(
+			mm2px(Vec(294.2f, 44.2f)), module, XLimitChordScales::CHORD_GLIDE_PARAM, XLimitChordScales::CHORD_GLIDE_LIGHT));
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<BlueLight>>>(
+			mm2px(Vec(282.0f, 57.6f)), module, XLimitChordScales::LEGATO_TIES_PARAM, XLimitChordScales::LEGATO_TIES_LIGHT));
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<YellowLight>>>(
+			mm2px(Vec(294.2f, 57.6f)), module, XLimitChordScales::RATCHET_CLIMB_PARAM, XLimitChordScales::RATCHET_CLIMB_LIGHT));
+
+		// Row 3 (cy = 74.2 mm, aligned with Generative Attenuverters): Slp/Sld/Rtc Bipolar CV Attenuverters + C-Len, M-Len Gate Trimpots
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(239.5f, 74.2f)), module, XLimitChordScales::SLEEP_CV_ATTEN_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(253.5f, 74.2f)), module, XLimitChordScales::SLIDE_CV_ATTEN_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(267.5f, 74.2f)), module, XLimitChordScales::RATCHET_CV_ATTEN_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(282.0f, 74.2f)), module, XLimitChordScales::CHORD_GATE_LEN_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(294.2f, 74.2f)), module, XLimitChordScales::MEL_GATE_LEN_PARAM));
+
+		// Row 4 (cy = 85.8 mm, aligned with Generative CV Jacks): Slp/Sld/Rtc CV Inputs + Scn, Rot Trigger Inputs
+		addInput(createInputCentered<Port>(mm2px(Vec(239.5f, 85.8f)), module, XLimitChordScales::SLEEP_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(253.5f, 85.8f)), module, XLimitChordScales::SLIDE_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(267.5f, 85.8f)), module, XLimitChordScales::RATCHET_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(282.0f, 85.8f)), module, XLimitChordScales::SCENE_TRIG_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(294.2f, 85.8f)), module, XLimitChordScales::ROT_TRIG_INPUT));
+
+		// Bottom Row Right (x = 206.0..265.5 mm): Hardware Scenes & Actions Bank (A, B | Copy, <<, >> / Unpin, Rev, Mut)
+		addParam(createLightParamCentered<VCVLightButton<MediumSimpleLight<YellowLight>>>(
+			mm2px(Vec(212.5f, 111.5f)), module, XLimitChordScales::SCENE_A_BTN_PARAM, XLimitChordScales::SCENE_A_LIGHT));
+		addParam(createLightParamCentered<VCVLightButton<MediumSimpleLight<GreenLight>>>(
+			mm2px(Vec(224.5f, 111.5f)), module, XLimitChordScales::SCENE_B_BTN_PARAM, XLimitChordScales::SCENE_B_LIGHT));
+		addParam(createParamCentered<TL1105>(mm2px(Vec(237.2f, 104.8f)), module, XLimitChordScales::COPY_SCENE_BTN_PARAM));
+		addParam(createParamCentered<TL1105>(mm2px(Vec(248.4f, 104.8f)), module, XLimitChordScales::ROT_LEFT_BTN_PARAM));
+		addParam(createParamCentered<TL1105>(mm2px(Vec(259.6f, 104.8f)), module, XLimitChordScales::ROT_RIGHT_BTN_PARAM));
+		addParam(createParamCentered<TL1105>(mm2px(Vec(237.2f, 115.6f)), module, XLimitChordScales::UNPIN_BTN_PARAM));
+		addParam(createParamCentered<TL1105>(mm2px(Vec(248.4f, 115.6f)), module, XLimitChordScales::REV_PROG_BTN_PARAM));
+		addParam(createParamCentered<TL1105>(mm2px(Vec(259.6f, 115.6f)), module, XLimitChordScales::MUTATE_BTN_PARAM));
 	}
 
 	void appendContextMenu(Menu* menu) override {
 		auto* module = getModule<XLimitChordScales>();
 		if (!module)
 			return;
-
-		menu->addChild(new MenuSeparator);
-		menu->addChild(createSubmenuItem("Counterpoint & Polymeter", "",
-			[=](Menu* subMenu) {
-				static const char* cpNames[NUM_CP_MODES] = {
-					"Off (1-voice solo melody)",
-					"Contrary Motion (2-voice poly Mel)",
-					"Consonant Harmony (2-voice poly Mel)",
-					"Counterpoint Bass (2-voice poly Mel)"
-				};
-				const int curCp = clamp(static_cast<int>(std::round(module->params[XLimitChordScales::CP_MODE_PARAM].getValue())), 0, NUM_CP_MODES - 1);
-				subMenu->addChild(createSubmenuItem("Counterpoint voice (Ch 2)", cpNames[curCp], [=](Menu* m) {
-					for (int i = 0; i < NUM_CP_MODES; i++) {
-						m->addChild(createCheckMenuItem(cpNames[i], "",
-							[=]() { return static_cast<int>(std::round(module->params[XLimitChordScales::CP_MODE_PARAM].getValue())) == i; },
-							[=]() { module->params[XLimitChordScales::CP_MODE_PARAM].setValue(static_cast<float>(i)); }
-						));
-					}
-				}));
-
-				subMenu->addChild(createBoolMenuItem("Harmonic Lock (Tenney consonance)", "",
-					[=]() { return module->mHarmonicLock.load(std::memory_order_relaxed); },
-					[=](bool v) { module->mHarmonicLock.store(v, std::memory_order_relaxed); }
-				));
-
-				static const char* polyNames[NUM_POLY_PRESETS] = {
-					"Sync (Follow Chords)", "3 steps", "5 steps", "7 steps", "8 steps",
-					"9 steps", "11 steps", "13 steps", "16 steps"
-				};
-				const int curPoly = clamp(static_cast<int>(std::round(module->params[XLimitChordScales::POLY_LEN_PARAM].getValue())), 0, NUM_POLY_PRESETS - 1);
-				subMenu->addChild(createSubmenuItem("Polymetric melody loop", polyNames[curPoly], [=](Menu* m) {
-					for (int i = 0; i < NUM_POLY_PRESETS; i++) {
-						m->addChild(createCheckMenuItem(polyNames[i], "",
-							[=]() { return static_cast<int>(std::round(module->params[XLimitChordScales::POLY_LEN_PARAM].getValue())) == i; },
-							[=]() { module->params[XLimitChordScales::POLY_LEN_PARAM].setValue(static_cast<float>(i)); }
-						));
-					}
-				}));
-
-				static const char* mclkNames[NUM_MCLK_MODES] = {
-					"Auto (from Motion fader)", "/4 (Quarter speed)", "/3 (Triplet slow)",
-					"/2 (Half speed)", "1x (Beat)", "x2 (Eighths)", "x3 (Triplets)", "x4 (Sixteenths)"
-				};
-				const int curClk = clamp(static_cast<int>(std::round(module->params[XLimitChordScales::MEL_CLK_PARAM].getValue())), 0, NUM_MCLK_MODES - 1);
-				subMenu->addChild(createSubmenuItem("Melody clock rate", mclkNames[curClk], [=](Menu* m) {
-					for (int i = 0; i < NUM_MCLK_MODES; i++) {
-						m->addChild(createCheckMenuItem(mclkNames[i], "",
-							[=]() { return static_cast<int>(std::round(module->params[XLimitChordScales::MEL_CLK_PARAM].getValue())) == i; },
-							[=]() { module->params[XLimitChordScales::MEL_CLK_PARAM].setValue(static_cast<float>(i)); }
-						));
-					}
-				}));
-
-				const int curSlp = clamp(static_cast<int>(std::round(module->params[XLimitChordScales::SLEEP_PARAM].getValue() * 100.f)), 0, 100);
-				subMenu->addChild(createSubmenuItem("Organic sleep / breathing", string::f("%d%%", curSlp), [=](Menu* m) {
-					static const int pcts[5] = {0, 25, 50, 75, 90};
-					for (int p : pcts) {
-						m->addChild(createCheckMenuItem(string::f("%d%%", p), p == 0 ? "Off" : "",
-							[=]() { return std::abs(static_cast<int>(std::round(module->params[XLimitChordScales::SLEEP_PARAM].getValue() * 100.f)) - p) <= 5; },
-							[=]() { module->params[XLimitChordScales::SLEEP_PARAM].setValue(static_cast<float>(p) * 0.01f); }
-						));
-					}
-				}));
-
-				const int curGatePct = clamp(static_cast<int>(std::round(module->mMelGateFrac.load(std::memory_order_relaxed) * 100.f)), 10, 98);
-				subMenu->addChild(createSubmenuItem("Melody gate length (M-Gate)", string::f("%d%%", curGatePct), [=](Menu* m) {
-					static const int gPcts[4] = {25, 50, 70, 90};
-					static const char* gTag[4] = {"Staccato", "", "Default", "Legato"};
-					for (int i = 0; i < 4; i++) {
-						const int gp = gPcts[i];
-						m->addChild(createCheckMenuItem(string::f("%d%%", gp), gTag[i],
-							[=]() { return std::abs(static_cast<int>(std::round(module->mMelGateFrac.load(std::memory_order_relaxed) * 100.f)) - gp) <= 5; },
-							[=]() { module->mMelGateFrac.store(static_cast<float>(gp) * 0.01f, std::memory_order_relaxed); }
-						));
-					}
-				}));
-
-				const int curCGatePct = clamp(static_cast<int>(std::round(module->mChordGateFrac.load(std::memory_order_relaxed) * 100.f)), 10, 98);
-				subMenu->addChild(createSubmenuItem("Chord gate length (C-Gate)", string::f("%d%%", curCGatePct), [=](Menu* m) {
-					static const int cPcts[4] = {25, 50, 85, 98};
-					static const char* cTag[4] = {"Staccato", "", "Default", "Legato"};
-					for (int i = 0; i < 4; i++) {
-						const int cp = cPcts[i];
-						m->addChild(createCheckMenuItem(string::f("%d%%", cp), cTag[i],
-							[=]() { return std::abs(static_cast<int>(std::round(module->mChordGateFrac.load(std::memory_order_relaxed) * 100.f)) - cp) <= 5; },
-							[=]() { module->mChordGateFrac.store(static_cast<float>(cp) * 0.01f, std::memory_order_relaxed); }
-						));
-					}
-				}));
-			}
-		));
 
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createBoolMenuItem("Smooth chord voice leading", "",
@@ -2363,9 +3476,6 @@ struct XLimitChordScalesWidget : ModuleWidget {
 		));
 
 		menu->addChild(new MenuSeparator);
-		menu->addChild(createMenuItem("Clear all scale pins", "", [=]() {
-			module->mPendingClearPins.store(true, std::memory_order_release);
-		}));
 		menu->addChild(createMenuItem("Reset stage beats & prob", "", [=]() {
 			module->mPendingResetStages.store(true, std::memory_order_release);
 		}));
