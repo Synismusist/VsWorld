@@ -20,7 +20,7 @@ using namespace rack;
 // ---------------------------------------------------------------------------
 namespace cosmic {
 
-static constexpr float AUTOTUNER_W_MM = 172.72f;
+static constexpr float AUTOTUNER_W_MM = 304.80f; // 60 HP Flagship: 34 HP Monzo Table + Circle + 26 HP Adaptive Intonation & Harmonics
 static constexpr float MONZO_W_MM = 335.28f; // 66 HP Flagship: 34 HP Monzo Core + 32 HP 13-Fader Spectral Sculpt & Space
 static constexpr float CHORD_W_MM = 304.80f; // 60 HP Flagship: 34 HP Graph + 12 HP Generative + 14 HP Articulation & Performance
 static constexpr float BLANK_W_MM = 243.84f; // 48 HP seamless repeating cosmic starfield for Blank Panel
@@ -138,20 +138,22 @@ inline bool inAnyMmBox(float x, float y, const MmBox* boxes, int count, float ma
 inline void getAvoidBoxes(int slot, const MmBox*& outBoxes, int& outCount) {
 	// Avoid opaque panels, OLEDs, controls, stripes, screws, and text labels so emissive stars sit cleanly in open nebula
 	static const MmBox autoAvoid[] = {
-		{  4.2f, 10.8f, 168.5f,  17.9f }, // top headers
+		{  4.2f, 10.8f, 168.5f,  17.9f }, // Left + Circle headers
+		{171.0f, 10.8f, 300.6f,  17.9f }, // Adaptive Intonation & Harmonics header (60 HP)
 		{  4.2f, 21.1f,  94.4f,  94.0f }, // 8-row table
 		{ 95.8f, 21.1f, 168.5f,  94.0f }, // Tuning Circle OLED
+		{171.0f, 21.1f, 300.6f,  95.2f }, // Adaptive Intonation 6-fader control deck
 		{  4.2f, 99.6f,  48.4f, 122.9f }, // In box
-		{ 50.0f, 99.6f, 113.5f, 124.2f }, // Guess / Remap / Chord / Tenney controls & labels
-		{115.0f, 99.6f, 134.6f, 122.9f }, // Out box
-		{ 58.0f,  2.5f, 115.0f,   9.5f }, // Title
-		{  5.0f, 94.0f,  68.0f,  99.2f }, // column labels
-		{137.0f,107.8f, 167.2f, 115.4f }, // V's World + icon
+		{ 50.0f, 99.6f, 168.5f, 124.2f }, // Guess / Remap / Chord / Tenney / Tuning A-B
+		{171.0f, 99.6f, 262.0f, 122.9f }, // 6-jack Harmonic Out box
+		{118.0f,  2.5f, 188.0f,   9.5f }, // Title (centered on 60 HP)
+		{  5.0f, 94.0f,  90.0f,  99.2f }, // column labels
+		{265.0f,107.8f, 300.0f, 115.4f }, // V's World + icon
 		{  0.0f,  0.0f,  13.5f,  12.5f }, // top-left stripe & screw
 		{  0.0f, 49.5f,   4.8f,  88.5f }, // 3 lower-left stripes
-		{160.0f,  0.0f, 172.72f,  7.5f }, // top-right screw
+		{292.0f,  0.0f, 304.80f,  7.5f }, // top-right screw
 		{  0.0f,121.0f,  12.0f, 128.5f }, // bottom-left screw
-		{160.0f,121.0f, 172.72f,128.5f }  // bottom-right screw
+		{292.0f,121.0f, 304.80f,128.5f }  // bottom-right screw
 	};
 	static const MmBox monzoAvoid[] = {
 		{  4.2f, 10.8f, 168.5f,  17.9f }, // Left + Center headers
@@ -212,10 +214,11 @@ inline void getNebulaAvoidBoxes(int slot, const MmBox*& outBoxes, int& outCount)
 	// Only mask opaque panels/OLEDs/In-Out boxes/stripes so the subtle nebula glow flows seamlessly behind open-space text & knobs
 	static const MmBox autoNeb[] = {
 		{  4.4f, 11.0f, 168.3f,  17.7f }, // top headers
+		{171.3f, 11.0f, 300.4f,  17.7f }, // Adaptive Intonation header (60 HP)
 		{  4.4f, 21.3f,  94.2f,  93.8f }, // 8-row table
 		{ 96.0f, 21.3f, 168.3f,  93.8f }, // Tuning Circle OLED
 		{  4.4f, 99.8f,  48.2f, 122.7f }, // In box
-		{115.2f, 99.8f, 134.4f, 122.7f }, // Out box
+		{171.3f, 99.8f, 261.7f, 122.7f }, // 6-jack Harmonic Out box
 		{  0.0f,  0.0f,  13.2f,  12.2f }, // top-left stripe & screw
 		{  0.0f, 49.8f,   4.7f,  88.2f }  // 3 lower-left stripes
 	};
@@ -292,7 +295,7 @@ inline const CachedSlot& getOrCreateTextures(NVGcontext* vg, int slot) {
 	const bool isBlank = (slot == 3);
 	const float xStart = (slot == 0) ? 0.f : ((slot == 1) ? AUTOTUNER_W_MM : ((slot == 2) ? (AUTOTUNER_W_MM + MONZO_W_MM) : 0.f));
 	const float wMm = (slot == 0) ? AUTOTUNER_W_MM : ((slot == 1) ? MONZO_W_MM : ((slot == 2) ? CHORD_W_MM : BLANK_W_MM));
-	const int texW = (slot == 1) ? 1980 : ((slot == 2) ? 1800 : ((slot == 3) ? 1440 : 1020));
+	const int texW = (slot == 1) ? 1980 : ((slot == 0 || slot == 2) ? 1800 : 1440);
 	const int texH = 760;
 
 	// Compute smooth domain-warped 3D Cylindrical Simplex fBm at half resolution (fast ~6 ms once!)

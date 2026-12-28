@@ -895,13 +895,16 @@ struct XLimitChordScales : Module {
 			msg->gateConnected = false;
 			msg->activeMask = static_cast<uint16_t>((1u << std::max(1, ss.chordCount)) - 1u);
 			msg->voutChannels = clamp(ss.chordCount, 1, PORT_MAX_CHANNELS);
+			msg->hasVoutD = true;
 			for (int i = 0; i < msg->voutChannels; i++) {
 				msg->vout[i] = chordVolts[i];
+				msg->voutD[i] = static_cast<double>(chordVolts[i]);
 			}
 			msg->hasMelody = true;
 			msg->melodyChannels = clamp(melChannels, 1, PORT_MAX_CHANNELS);
 			for (int i = 0; i < msg->melodyChannels; i++) {
 				msg->melodyVout[i] = melOut[i];
+				msg->melodyVoutD[i] = static_cast<double>(melOut[i]);
 			}
 			msg->melodyGateConnected = melGateConn;
 			msg->melodyActiveMask = melActiveMask;

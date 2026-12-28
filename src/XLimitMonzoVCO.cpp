@@ -189,7 +189,7 @@ struct XLimitMonzoVCO : Module {
 	};
 
 	struct GenDim {
-		float log2Val;
+		double log2Val;
 		float unitTenney;
 		int lb;
 		int ub;
@@ -197,8 +197,8 @@ struct XLimitMonzoVCO : Module {
 	};
 
 	struct PartialCand {
-		float log2Ratio;
-		float ratio;
+		double log2Ratio;
+		double ratio;
 		float tenney;
 		PrimeSignature sig;
 	};
@@ -212,7 +212,7 @@ struct XLimitMonzoVCO : Module {
 		float stretch = 0.f;
 		float primeColor = 0.f;
 		float width = 0.35f;
-		float drift = 0.08f;
+		float drift = 0.f;
 		float damp = 0.5f;
 		float sub = 0.f;
 		float fold = 0.f;
@@ -252,12 +252,15 @@ struct XLimitMonzoVCO : Module {
 	std::array<uint8_t, MAX_PARTIALS> mFreqOrder{};
 	int mCachedChosenCount = 0;
 
-	// Per-channel frequency, phase-increment & stereo effective-gain cache (16-byte aligned for 4-wide SIMD)
+	// Per-channel frequency (float64!), phase-increment & stereo effective-gain cache (16-byte aligned for 4-wide SIMD)
+	static constexpr double FREQ_C4_D = 261.62556530059863467785;
 	float mCachedSampleTime = 0.f;
 	float mDeclickCoeff = 0.9f;
+	std::array<double, PORT_MAX_CHANNELS> mCachedPitchSumD{};
 	std::array<float, PORT_MAX_CHANNELS> mCachedPitchSum{};
 	std::array<float, PORT_MAX_CHANNELS> mLastFullRebuildPitch{};
 	std::array<bool, PORT_MAX_CHANNELS> mVoicePitchDirty{};
+	std::array<double, PORT_MAX_CHANNELS> mCachedFreq0D{};
 	std::array<float, PORT_MAX_CHANNELS> mCachedFreq0{};
 	std::array<float, PORT_MAX_CHANNELS> mCachedLog2Freq0{};
 	std::array<int, PORT_MAX_CHANNELS> mCachedActiveEnd{};
@@ -319,7 +322,7 @@ struct XLimitMonzoVCO : Module {
 	float mEffStretch = 0.f;
 	float mEffPrimeColor = 0.f;
 	float mEffWidth = 0.35f;
-	float mEffDrift = 0.08f;
+	float mEffDrift = 0.f;
 	float mEffDecay = 0.f;
 	float mEffDamp = 0.5f;
 	float mEffSub = 0.f;
@@ -460,7 +463,7 @@ struct XLimitMonzoVCO : Module {
 		configParam(STRETCH_PARAM, -1.f, 1.f, 0.f, "Inharmonic Stretch (0% Pure JI -> +Piano/Bell, -Compressed)", "%", 0.f, 100.f);
 		configParam(PRIME_COLOR_PARAM, -1.f, 1.f, 0.f, "Prime-Limit Color (-100% 2/3 Warmth <-> +100% 7+ Sparkle)", "%", 0.f, 100.f);
 		configParam(WIDTH_PARAM, 0.f, 1.f, 0.35f, "Spectral Stereo Width (Partial Panning)", "%", 0.f, 100.f);
-		configParam(DRIFT_PARAM, 0.f, 1.f, 0.08f, "Organic Upper-Partial Drift (Fundamental stays pure JI)", "%", 0.f, 100.f);
+		configParam(DRIFT_PARAM, 0.f, 1.f, 0.f, "Organic Upper-Partial Drift (Fundamental stays pure JI)", "%", 0.f, 100.f);
 		configSwitch(PHASE_MODE_PARAM, 0.f, static_cast<float>(NUM_PHASE_MODES - 1), static_cast<float>(PHASE_WARM),
 			"Partial Phase Dispersion Mode", {"Zero (Punchy Sync)", "Warm (Golden Crest)", "Dispersed (Liquid)", "Free (Ensemble)"});
 		configParam(DECAY_PARAM, 0.f, 1.f, 0.f, "Per-Partial Spectral Decay (0% Drone VCO -> Pluck/Bell)", "%", 0.f, 100.f);
@@ -550,11 +553,13 @@ struct XLimitMonzoVCO : Module {
 
 		mScratchDims.reserve(NUM_GENS);
 		mScratchCands.reserve(16384);
+		mCachedPitchSumD.fill(-999.0);
 		mCachedPitchSum.fill(-999.f);
 		mLastFullRebuildPitch.fill(-999.f);
 		mVoicePitchDirty.fill(true);
 		mLastRoughPitchSum.fill(-999.f);
 		mVoiceLastTrigPitch.fill(-999.f);
+		mCachedFreq0D.fill(FREQ_C4_D);
 		mCachedFreq0.fill(dsp::FREQ_C4);
 		mCachedLog2Freq0.fill(LOG2_C4_HZ);
 		mCachedActiveEnd.fill(0);
@@ -589,7 +594,7 @@ struct XLimitMonzoVCO : Module {
 		mSnapA.stretch = 0.f;
 		mSnapA.primeColor = -0.15f;
 		mSnapA.width = 0.25f;
-		mSnapA.drift = 0.06f;
+		mSnapA.drift = 0.f;
 		mSnapA.damp = 0.50f;
 		mSnapA.sub = 0.f;
 
@@ -851,7 +856,7 @@ struct XLimitMonzoVCO : Module {
 				}
 				const int maxExp = clamp(std::max(std::abs(lbArr[g]), std::abs(ubArr[g])), 1, 9);
 				mScratchDims.push_back({
-					std::log2(static_cast<float>(h) / static_cast<float>(s)),
+					std::log2(static_cast<double>(h) / static_cast<double>(s)),
 					primeTenneyHeight(h, s, tenneyMetric),
 					0,
 					maxExp,
@@ -864,7 +869,7 @@ struct XLimitMonzoVCO : Module {
 				if (lb > ub)
 					continue;
 				mScratchDims.push_back({
-					std::log2(static_cast<float>(h) / static_cast<float>(s)),
+					std::log2(static_cast<double>(h) / static_cast<double>(s)),
 					primeTenneyHeight(h, s, tenneyMetric),
 					lb,
 					ub,
@@ -881,23 +886,23 @@ struct XLimitMonzoVCO : Module {
 
 		mScratchCands.clear();
 		if (!mScratchDims.empty()) {
-			const float maxLog2 = overtoneOnly ? 8.0f : (subharmonicOnly ? 6.0f : 5.6f);
+			const double maxLog2 = overtoneOnly ? 8.0 : (subharmonicOnly ? 6.0 : 5.6);
 			struct Builder {
 				const std::vector<GenDim>* dims;
 				std::vector<PartialCand>* cands;
 				int maxCands;
 				int maxNodes;
 				int nodes;
-				float maxLog2;
+				double maxLog2;
 				bool oneSided;
 				bool subharmonicOnly;
 
-				void dfs(size_t idx, float curLog, float curTenney, const PrimeSignature& curSig) {
+				void dfs(size_t idx, double curLog, float curTenney, const PrimeSignature& curSig) {
 					if (static_cast<int>(cands->size()) >= maxCands || ++nodes > maxNodes)
 						return;
 					if (idx == dims->size()) {
-						if (curLog > 0.02f && curLog <= maxLog2) {
-							const float signedLog = subharmonicOnly ? -curLog : curLog;
+						if (curLog > 0.02 && curLog <= maxLog2) {
+							const double signedLog = subharmonicOnly ? -curLog : curLog;
 							PrimeSignature outSig = curSig;
 							if (subharmonicOnly) {
 								outSig.e2 = static_cast<int8_t>(-outSig.e2);
@@ -905,14 +910,14 @@ struct XLimitMonzoVCO : Module {
 								outSig.e5 = static_cast<int8_t>(-outSig.e5);
 								outSig.e7 = static_cast<int8_t>(-outSig.e7);
 							}
-							cands->push_back({signedLog, std::pow(2.f, signedLog), curTenney, outSig});
+							cands->push_back({signedLog, std::pow(2.0, signedLog), curTenney, outSig});
 						}
 						return;
 					}
 					const auto& d = (*dims)[idx];
 					if (oneSided) {
 						for (int e = 0; e <= d.ub; e++) {
-							const float nl = curLog + e * d.log2Val;
+							const double nl = curLog + e * d.log2Val;
 							if (nl > maxLog2)
 								break;
 							dfs(idx + 1, nl, curTenney + e * d.unitTenney, combinePrimeSig(curSig, d.sig, e));
@@ -941,22 +946,22 @@ struct XLimitMonzoVCO : Module {
 				}
 			};
 			Builder b{&mScratchDims, &mScratchCands, 16384, 65536, 0, maxLog2, oneSided, subharmonicOnly};
-			b.dfs(0, 0.f, 0.f, PrimeSignature{});
+			b.dfs(0, 0.0, 0.f, PrimeSignature{});
 		}
 
 		if (oneSided) {
 			std::sort(mScratchCands.begin(), mScratchCands.end(), [](const PartialCand& a, const PartialCand& b) {
-				const float da = std::fabs(a.log2Ratio);
-				const float db = std::fabs(b.log2Ratio);
-				if (std::fabs(da - db) > 1e-4f)
+				const double da = std::fabs(a.log2Ratio);
+				const double db = std::fabs(b.log2Ratio);
+				if (std::fabs(da - db) > 1e-6)
 					return da < db;
 				return a.tenney < b.tenney;
 			});
 		}
 		else {
 			std::sort(mScratchCands.begin(), mScratchCands.end(), [](const PartialCand& a, const PartialCand& b) {
-				const float scoreA = a.tenney + 0.55f * a.log2Ratio;
-				const float scoreB = b.tenney + 0.55f * b.log2Ratio;
+				const double scoreA = static_cast<double>(a.tenney) + 0.55 * a.log2Ratio;
+				const double scoreB = static_cast<double>(b.tenney) + 0.55 * b.log2Ratio;
 				return scoreA < scoreB;
 			});
 		}
@@ -968,10 +973,10 @@ struct XLimitMonzoVCO : Module {
 		const bool subharmonicOnly = (latticeMode == LATTICE_SUBHARMONIC);
 		const bool oneSided = overtoneOnly || subharmonicOnly;
 
-		const float minSpreadOct = minSpreadCents / 1200.f;
-		const float effSpread = std::max(0.008f, minSpreadOct);
+		const double minSpreadOct = static_cast<double>(minSpreadCents) / 1200.0;
+		const double effSpread = std::max(0.008, minSpreadOct);
 		int chosenCount = 0;
-		mCachedChosen[chosenCount++] = {0.f, 1.f, 0.f, PrimeSignature{}};
+		mCachedChosen[chosenCount++] = {0.0, 1.0, 0.f, PrimeSignature{}};
 
 		for (const auto& c : mScratchCands) {
 			if (oneSided && chosenCount >= wantPartials) {
@@ -1003,19 +1008,19 @@ struct XLimitMonzoVCO : Module {
 			int harmFallback = oddOnly ? 3 : 2;
 			const int step = oddOnly ? 2 : 1;
 			while (chosenCount < wantPartials && harmFallback <= 256) {
-				const float lgAbs = std::log2(static_cast<float>(harmFallback));
-				const float lg = subharmonicOnly ? -lgAbs : lgAbs;
+				const double lgAbs = std::log2(static_cast<double>(harmFallback));
+				const double lg = subharmonicOnly ? -lgAbs : lgAbs;
 				bool dup = false;
 				for (int j = 0; j < chosenCount; j++) {
-					if (std::fabs(lg - mCachedChosen[j].log2Ratio) < 0.008f) {
+					if (std::fabs(lg - mCachedChosen[j].log2Ratio) < 0.008) {
 						dup = true;
 						break;
 					}
 				}
 				if (!dup) {
-					const float ratio = subharmonicOnly ? (1.f / static_cast<float>(harmFallback)) : static_cast<float>(harmFallback);
+					const double ratio = subharmonicOnly ? (1.0 / static_cast<double>(harmFallback)) : static_cast<double>(harmFallback);
 					PrimeSignature sig = subharmonicOnly ? extractPrimeSignature(1, harmFallback) : extractPrimeSignature(harmFallback, 1);
-					mCachedChosen[chosenCount++] = {lg, ratio, lgAbs, sig};
+					mCachedChosen[chosenCount++] = {lg, ratio, static_cast<float>(lgAbs), sig};
 				}
 				harmFallback += step;
 			}
@@ -1059,9 +1064,9 @@ struct XLimitMonzoVCO : Module {
 		float prevR = -1.f;
 
 		for (int k = 0; k < mCachedChosenCount; k++) {
-			const float baseLg = mCachedChosen[k].log2Ratio;
+			const float baseLg = static_cast<float>(mCachedChosen[k].log2Ratio);
 			const float absBaseLg = std::fabs(baseLg);
-			float r = mCachedChosen[k].ratio;
+			float r = static_cast<float>(mCachedChosen[k].ratio);
 			float absWarpedLg = absBaseLg;
 
 			if (hasStretch && absBaseLg > 1e-5f) {
@@ -1257,7 +1262,7 @@ struct XLimitMonzoVCO : Module {
 				newSq += (a1 * g) * (a1 * g);
 			}
 
-			const float makeup = (newSq > 1e-6f) ? clamp(std::sqrt(origSq / newSq), 1.f, 1.35f) : 1.f;
+			const float makeup = (newSq > 1e-6f) ? clamp(std::sqrt(origSq / newSq), 1.f, 1.18f) : 1.f;
 			if (makeup > 1.001f) {
 				for (int k = 0; k < nP; k++) {
 					mRoughTarget[c][k] *= makeup;
@@ -1299,7 +1304,8 @@ struct XLimitMonzoVCO : Module {
 		mDriftCacheDirty = false;
 	}
 
-	void rebuildChannelCache(int c, float freq0, float log2Freq0, float dt, bool gateHigh) {
+	void rebuildChannelCache(int c, double freq0D, float log2Freq0, float dt, bool gateHigh) {
+		const float freq0 = static_cast<float>(freq0D);
 		const int nP = mNumPartials;
 		const float ageSec = mVoiceAgeSec[c];
 		const float relAgeSec = mVoiceRelAgeSec[c];
@@ -1325,9 +1331,10 @@ struct XLimitMonzoVCO : Module {
 		}
 
 		const float baseLogF = mEffFormantKeyTrk ? LOG2_C4_HZ : log2Freq0;
-		const float freq0Dt = freq0 * dt;
+		const double freq0DtD = freq0D * static_cast<double>(dt);
 		const float breathTimeTurns = mBreathTimeSec * 0.15915494f;
 		const float breathVoicePhase = static_cast<float>(c) * (1.31f * 0.15915494f);
+		const bool exactStaticRatios = mSpectrumSettled && (std::fabs(mEffStretch) <= 1e-4f);
 
 		int lastActive = -1;
 		for (int k = 0; k < nP; k++) {
@@ -1338,9 +1345,10 @@ struct XLimitMonzoVCO : Module {
 				mCachedEffAmpR[c][k] = 0.f;
 				continue;
 			}
-			const float rDrift = mSmoothedRatios[k] * mCachedDriftMul[c][k];
-			const float fkHz = freq0 * rDrift;
-			const float fkDt = freq0Dt * rDrift;
+			const double ratioD = exactStaticRatios ? mCachedChosen[k].ratio : static_cast<double>(mSmoothedRatios[k]);
+			const double rDriftD = ratioD * static_cast<double>(mCachedDriftMul[c][k]);
+			const float fkHz = static_cast<float>(freq0D * rDriftD);
+			const float fkDt = static_cast<float>(freq0DtD * rDriftD);
 			float eff = baseAmp * nyquistFade(fkDt) * subsonicFade(fkHz);
 			if (hasFormant) {
 				const float logF = baseLogF + mSmoothedLog2Ratios[k];
@@ -1387,9 +1395,9 @@ struct XLimitMonzoVCO : Module {
 		}
 		mCachedActiveEnd[c] = activeEnd;
 		mFoldAlpha[c] = computeMonzoFoldAlpha(freq0, dt);
-		const float fSub = freq0 / static_cast<float>(std::max(2, mActiveEquavePrime));
-		mCachedSubPhaseInc[c] = fSub * dt;
-		mCachedSubEnv[c] = subsonicFade(fSub) * (hasEnv ? evalPreparedSpectralEnv(mPreparedEnv, ageSec, relAgeSec, gateHigh, 0.f) : 1.f);
+		const double fSubD = freq0D / static_cast<double>(std::max(2, mActiveEquavePrime));
+		mCachedSubPhaseInc[c] = static_cast<float>(fSubD * static_cast<double>(dt));
+		mCachedSubEnv[c] = subsonicFade(static_cast<float>(fSubD)) * (hasEnv ? evalPreparedSpectralEnv(mPreparedEnv, ageSec, relAgeSec, gateHigh, 0.f) : 1.f);
 		mLastFullRebuildPitch[c] = mCachedPitchSum[c];
 		mVoicePitchDirty[c] = false;
 	}
@@ -1876,7 +1884,7 @@ struct XLimitMonzoVCO : Module {
 			outputs[SUB_OUTPUT].setChannels(channels);
 		}
 
-		const float pitchOct = params[PITCH_PARAM].getValue() + params[FINE_PARAM].getValue() / 12.f;
+		const double pitchOctD = static_cast<double>(params[PITCH_PARAM].getValue()) + static_cast<double>(params[FINE_PARAM].getValue()) / 12.0;
 
 		const bool dtChanged = (dt != mCachedSampleTime);
 		if (dtChanged) {
@@ -1970,20 +1978,26 @@ struct XLimitMonzoVCO : Module {
 		std::array<bool, PORT_MAX_CHANNELS> chEnvMoved{};
 		std::array<bool, PORT_MAX_CHANNELS> chGateHigh{};
 		for (int c = 0; c < channels; c++) {
-			const float v = useExpVoct
-				? (useExpMel ? liveExp->melodyVout[c] : liveExp->vout[c])
-				: inputs[VOCT_INPUT].getPolyVoltage(c);
+			const double vD = useExpVoct
+				? (liveExp->hasVoutD
+					? (useExpMel ? liveExp->melodyVoutD[c] : liveExp->voutD[c])
+					: static_cast<double>(useExpMel ? liveExp->melodyVout[c] : liveExp->vout[c]))
+				: static_cast<double>(inputs[VOCT_INPUT].getPolyVoltage(c));
+			const float v = static_cast<float>(vD);
 			chVolts[c] = v;
-			const float pitchSum = clamp(v + pitchOct, -6.f, 7.f);
-			if (pitchSum != mCachedPitchSum[c]) {
-				const float oldFreq0 = mCachedFreq0[c];
-				const float newFreq0 = dsp::FREQ_C4 * std::pow(2.f, pitchSum);
+			const double pitchSumD = std::max(-6.0, std::min(7.0, vD + pitchOctD));
+			if (pitchSumD != mCachedPitchSumD[c]) {
+				const double oldFreq0D = mCachedFreq0D[c];
+				const double newFreq0D = FREQ_C4_D * std::pow(2.0, pitchSumD);
+				const float pitchSum = static_cast<float>(pitchSumD);
+				mCachedPitchSumD[c] = pitchSumD;
 				mCachedPitchSum[c] = pitchSum;
-				mCachedFreq0[c] = newFreq0;
+				mCachedFreq0D[c] = newFreq0D;
+				mCachedFreq0[c] = static_cast<float>(newFreq0D);
 				mCachedLog2Freq0[c] = LOG2_C4_HZ + pitchSum;
-				if (!ctrlTick && oldFreq0 > 1e-3f && std::fabs(pitchSum - mLastFullRebuildPitch[c]) < 0.08f) {
+				if (!ctrlTick && oldFreq0D > 1e-3 && std::fabs(pitchSum - mLastFullRebuildPitch[c]) < 0.08f) {
 					// Fast sample-accurate SIMD phase-inc rescale for smooth vibrato/glide; defer formant/amp rebuild to ctrlTick!
-					const float ratioMul = newFreq0 / oldFreq0;
+					const float ratioMul = static_cast<float>(newFreq0D / oldFreq0D);
 					const simd::float_4 vMul(ratioMul);
 					const int activeEnd = mCachedActiveEnd[c];
 					auto& inc = mCachedPhaseInc[c];
@@ -2143,7 +2157,9 @@ struct XLimitMonzoVCO : Module {
 
 		float mixSumL = 0.f;
 		float mixSumR = 0.f;
-		const float mixScale = 1.f / std::sqrt(static_cast<float>(channels));
+		// Phase-coherent Just Intonation chords align constructively at their virtual fundamental:
+		// 1/N^0.72 keeps polyphonic MIX inside the 100% linear headroom of softLimit5V (0% clipping/IMD rattle!).
+		const float mixScale = (channels <= 1) ? 1.f : (1.f / std::pow(static_cast<float>(channels), 0.72f));
 
 		if (mPanCacheDirty) {
 			refreshPanCache();
@@ -2154,7 +2170,7 @@ struct XLimitMonzoVCO : Module {
 
 		for (int c = 0; c < channels; c++) {
 			if (chPitchChanged[c] || (ctrlTick && mVoicePitchDirty[c]) || spectrumMoved || roughMoved || dtChanged || shapeDirtyNow || chEnvMoved[c]) {
-				rebuildChannelCache(c, mCachedFreq0[c], mCachedLog2Freq0[c], dt, chGateHigh[c]);
+				rebuildChannelCache(c, mCachedFreq0D[c], mCachedLog2Freq0[c], dt, chGateHigh[c]);
 			}
 
 			auto& ph = mPhases[c];
@@ -2173,7 +2189,7 @@ struct XLimitMonzoVCO : Module {
 					if (envActive) {
 						mVoiceAgeSec[c] = 0.f;
 						mVoiceRelAgeSec[c] = -1.f;
-						rebuildChannelCache(c, mCachedFreq0[c], mCachedLog2Freq0[c], dt, chGateHigh[c]);
+						rebuildChannelCache(c, mCachedFreq0D[c], mCachedLog2Freq0[c], dt, chGateHigh[c]);
 					}
 				}
 			}
@@ -2439,14 +2455,17 @@ struct XLimitMonzoVCO : Module {
 			mLastRawL[c] = sampleL;
 			mLastRawR[c] = sampleR;
 
-			const float outL = softLimit5V(sampleL * 4.5f);
-			const float outR = stereoActive ? softLimit5V(sampleR * 4.5f) : outL;
+			const float rawL = sampleL * 3.2f;
+			const float rawR = stereoActive ? (sampleR * 3.2f) : rawL;
+			const float outL = softLimit5V(rawL);
+			const float outR = stereoActive ? softLimit5V(rawR) : outL;
 			outputs[POLY_OUTPUT].setVoltage(outL, c);
 			if (polyRConn) {
 				outputs[POLY_R_OUTPUT].setVoltage(outR, c);
 			}
-			mixSumL += outL;
-			mixSumR += outR;
+			// Sum raw un-limited voices into MIX so polyphonic chords never suffer double-limiting IMD!
+			mixSumL += rawL;
+			mixSumR += rawR;
 		}
 
 		const float mixOutL = softLimit5V(mixSumL * mixScale);

@@ -1,6 +1,8 @@
 #include "plugin.hpp"
+#include "AutotunerFlagshipDsp.hpp"
 #include "VsWorldExpander.hpp"
 #include "VsWorldUi.hpp"
+#include <osdialog.h>
 
 #include <algorithm>
 #include <array>
@@ -84,16 +86,53 @@ struct XLimitJIAutotuner : Module {
 
 		NONE_PARAM,
 		TENNEY_METRIC_PARAM,
+
+		// 60 HP Flagship Adaptive Intonation & Performance params (strictly appended!)
+		PRESET_PARAM,
+		TRANSPOSE_PARAM,
+		HOLD_PARAM,
+		RESET_DRIFT_PARAM,
+		CLEAR_MASK_PARAM,
+		PULL_PARAM,
+		MEMORY_PARAM,
+		GRAVITY_PARAM,
+		RETUNE_PARAM,
+		VIBRATO_PARAM,
+		LIMIT_PARAM,
+		PULL_CV_PARAM,
+		MEMORY_CV_PARAM,
+		GRAVITY_CV_PARAM,
+		RETUNE_CV_PARAM,
+		VIBRATO_CV_PARAM,
+		LIMIT_CV_PARAM,
+		TUNING_A_PARAM,
+		TUNING_B_PARAM,
 		PARAMS_LEN
 	};
 	enum InputId {
 		VIN_INPUT,
 		ROOT_INPUT,
 		GATE_INPUT,
+
+		// 60 HP Flagship CV & Trigger inputs (strictly appended!)
+		PULL_CV_INPUT,
+		MEMORY_CV_INPUT,
+		GRAVITY_CV_INPUT,
+		RETUNE_CV_INPUT,
+		VIBRATO_CV_INPUT,
+		LIMIT_CV_INPUT,
+		AB_TRIG_INPUT,
 		INPUTS_LEN
 	};
 	enum OutputId {
 		VOUT_OUTPUT,
+
+		// 60 HP Flagship Harmonic Intelligence outputs (strictly appended!)
+		TRIG_OUTPUT,
+		VROOT_OUTPUT,
+		HD_OUTPUT,
+		ERROR_OUTPUT,
+		DRIFT_OUTPUT,
 		OUTPUTS_LEN
 	};
 	enum LightId {
@@ -113,6 +152,11 @@ struct XLimitJIAutotuner : Module {
 
 		SPACE_LIGHT,
 		IMAGE_LIGHT,
+
+		// 60 HP Flagship LEDs (appended)
+		HOLD_LIGHT,
+		TUNING_A_LIGHT,
+		TUNING_B_LIGHT,
 
 		LIGHTS_LEN
 	};
@@ -186,8 +230,9 @@ struct XLimitJIAutotuner : Module {
 	std::vector<float> mAngles;
 	std::vector<float> mAnglesSpiral;
 
-	// Scale prime basis saved for pairwise Tenney chord solving
+	// Scale prime basis saved for pairwise Tenney chord solving, exact ratios & Virtual Root
 	int mNumPrimes = 0;
+	std::array<int, MAX_UNIQUE_PRIMES> mUniquePrimes{};
 	std::array<float, MAX_UNIQUE_PRIMES> mUniqueLog2{};
 	std::array<std::array<int8_t, MAX_UNIQUE_PRIMES>, NUM_GENERATORS> mGenPrimeExp{};
 
@@ -195,11 +240,92 @@ struct XLimitJIAutotuner : Module {
 	std::array<std::array<ChordCandidate, CHORD_MAX_CANDS>, PORT_MAX_CHANNELS> mChordCands{};
 	std::array<int, PORT_MAX_CHANNELS> mChordCandCounts{};
 	std::array<float, CHORD_MAX_PAIRS * CHORD_MAX_CANDS * CHORD_MAX_CANDS> mPairDist{};
+	std::array<std::array<int16_t, MAX_UNIQUE_PRIMES>, PORT_MAX_CHANNELS> mSolvedPrimeExps{};
 
 	mutable std::mutex mDisplayMutex;
 	std::atomic<uint64_t> mScaleVersion{0};
+	std::atomic<uint64_t> mMaskVersion{0};
 	std::array<std::atomic<float>, PORT_MAX_CHANNELS> mAnglesUsed{};
 	std::atomic<int> mAnglesUsedCount{0};
+
+	// Click-to-mask muted pitch classes (folded in [0, equaveOct), up to 64 entries)
+	static constexpr int MAX_MUTED_ANGLES = 64;
+	std::vector<float> mMutedAngles;
+	std::array<float, MAX_MUTED_ANGLES> mAudioMutedAngles{};
+	int mAudioMutedCount = 0;
+	std::atomic<bool> mMaskDirty{false};
+
+	// Live Harmonic HUD telemetry (lock-free + try_lock ratio snapshot)
+	struct WebEdge {
+		int a;
+		int b;
+		int maxPrime;
+	};
+	std::atomic<float> mUiLiveHd{0.f};
+	std::atomic<float> mUiLiveDriftCents{0.f};
+	std::atomic<uint64_t> mUiHudVersion{0};
+	std::string mUiRatioLine;
+	std::vector<WebEdge> mUiWebEdges;
+	std::string mPendingRatioLine;
+	std::vector<WebEdge> mPendingWebEdges;
+	bool mHudSnapshotDirty = false;
+
+	// Tuning A/B Snapshots
+	struct TuningSnapshot {
+		int h[NUM_GENERATORS]{ 2, 3, 5, 7, 11, 13, 17, 19 };
+		int s[NUM_GENERATORS]{ 1, 1, 1, 1, 1, 1, 1, 1 };
+		int lb[NUM_GENERATORS]{ -30, -2, -1, 0, 0, 0, 0, 0 };
+		int ub[NUM_GENERATORS]{ 30, 3, 1, 0, 0, 0, 0, 0 };
+		int tenneyMetric = TENNEY_OCTAVE_EQUIV;
+		int chordMode = CHORD_WITH_ROOT;
+		float guessBounds = 50.f;
+		std::vector<float> mutedAngles;
+	};
+	TuningSnapshot mTuningSlots[2]{};
+	std::atomic<int> mActiveTuningSlot{0};
+	std::atomic<int> mPendingTuningCmd{0}; // 1=select A, 2=select B, 3=store A, 4=store B
+	std::atomic<int> mPendingPresetLoad{-1};
+	std::atomic<bool> mPendingResetDrift{false};
+	std::atomic<bool> mPendingClearMask{false};
+
+	// Flagship Adaptive JI, Vibrato, Retune Glide, Hold & 6-Out state (float64 V/Oct precision!)
+	vsworld::AdaptiveJiState mAdaptive{};
+	std::array<double, PORT_MAX_CHANNELS> mSolvedTargetV{};
+	std::array<float, PORT_MAX_CHANNELS> mPrevSnappedHarmonic{};
+	std::array<float, PORT_MAX_CHANNELS> mVinSnapAnchor{};
+	std::array<double, PORT_MAX_CHANNELS> mSlewOut{};
+	std::array<bool, PORT_MAX_CHANNELS> mSlewInit{};
+	std::array<dsp::PulseGenerator, PORT_MAX_CHANNELS> mTrigPulses{};
+	std::array<bool, PORT_MAX_CHANNELS> mPrevGateHigh{};
+	float mLiveVRootVolts = 0.f;
+	float mLiveHdTargetVolts = 0.f;
+	float mLiveHdSmoothVolts = 0.f;
+	float mSlewDriftOct = 0.f;
+
+	// Cached control-rate flagship params (updated ONLY on ctrlTick -> zero 48 kHz exp/round overhead!)
+	bool mCtrlInit = false;
+	float mEffPull = 1.f;
+	float mEffMemory = 0.f;
+	float mEffGravity = 0.5f;
+	float mEffRetuneSec = 0.f;
+	float mEffVibrato = 0.f;
+	float mEffLimit = 1.f;
+	float mMaxAllowedTenney = 1e6f;
+	double mTransposeOct = 0.0;
+	bool mHoldOn = false;
+	float mRetuneAlpha = 1.f;
+	float mLastRetuneSec = -1.f;
+	float mLastSampleTime = -1.f;
+	float mCachedLimitKey = 1.f;
+	double mCachedTransposeKey = 0.0;
+	uint64_t mCachedMaskVer = 0;
+
+	dsp::SchmittTrigger mAbTrigIn{};
+	dsp::BooleanTrigger mResetDriftBtnTrig{};
+	dsp::BooleanTrigger mClearMaskBtnTrig{};
+	dsp::BooleanTrigger mTuningABtnTrig{};
+	dsp::BooleanTrigger mTuningBBtnTrig{};
+	int mLastPresetParam = 0;
 
 	std::array<int, NUM_GENERATORS> mVoltageSizeList{};
 	int64_t mWantedVoltageListSize = 0;
@@ -233,12 +359,14 @@ struct XLimitJIAutotuner : Module {
 	// Double-buffered expander messages (pull model for adjacent X-Limit Monzo VCO on either side)
 	vsworld::AutotunerExpanderMessage mLeftExpanderMsg[2]{};
 	vsworld::AutotunerExpanderMessage mRightExpanderMsg[2]{};
+	Module* mLastLeftExpanderMod = nullptr;
+	Module* mLastRightExpanderMod = nullptr;
 	uint64_t mLastPublishedExpanderVersion = 0;
 	float mLastPublishedExpanderRoot = -999.f;
 	bool mLastPublishedExpanderGate = false;
 	uint16_t mLastPublishedExpanderMask = 0xFFFFu;
 	int mLastPublishedExpanderChannels = -1;
-	std::array<float, PORT_MAX_CHANNELS> mLastPublishedExpanderVout{};
+	std::array<double, PORT_MAX_CHANNELS> mLastPublishedExpanderVout{};
 
 	XLimitJIAutotuner() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -297,12 +425,70 @@ struct XLimitJIAutotuner : Module {
 		configLight(MONZO_LIGHT, "Monzo overfill");
 		lights[MONZO_LIGHT].setBrightness(0.f);
 
+		// 60 HP Flagship Adaptive Intonation & Performance controls
+		configSwitch(PRESET_PARAM, 0.f, static_cast<float>(vsworld::NUM_AUTOTUNER_PRESETS), 0.f,
+			"Quick X-Limit Tuning Preset", {
+				"5-Limit Chromatic", "7-Limit Lattice", "11-Limit Lattice", "13-Limit Lattice",
+				"19-Limit Lattice", "Pythagorean Major", "Bohlen-Pierce (3:1)", "Septimal Blues",
+				"31-EDO Approx", "Harmonic Series 1-16", "Custom"
+			});
+		configSwitch(TRANSPOSE_PARAM, 0.f, static_cast<float>(vsworld::NUM_AUTOTUNER_TRANSPOSE - 1), 0.f,
+			"Microtonal Harmonic & Comma Transpose", {
+				"0 (Off)", "+1 Oct (+2/1)", "-1 Oct (-2/1)", "+5th (+3/2)", "-5th (-3/2)",
+				"+4th (+4/3)", "-4th (-4/3)", "+Maj3 (+5/4)", "-Maj3 (-5/4)",
+				"+Syntonic Comma (+81/80)", "-Syntonic Comma (-81/80)",
+				"+Septimal Comma (+64/63)", "-Septimal Comma (-64/63)"
+			});
+		configSwitch(HOLD_PARAM, 0.f, 1.f, 0.f, "Hold / Sample-and-Hold Latch on Gate", {"Off (Track Live)", "Hold (Latch)"});
+		configButton(RESET_DRIFT_PARAM, "Reset Adaptive Comma Drift to 0.0c");
+		configButton(CLEAR_MASK_PARAM, "Clear Tuning Circle Muted Notes");
+
+		configParam(PULL_PARAM, 0.f, 1.f, 1.f, "JI Pull Strength (0% Raw Input -> 100% Pure JI)", "%", 0.f, 100.f);
+		configParam(MEMORY_PARAM, 0.f, 1.f, 0.f, "Adaptive JI Common-Tone Comma Memory", "%", 0.f, 100.f);
+		configParam(GRAVITY_PARAM, 0.f, 1.f, 0.5f, "Adaptive Root Gravity (prevents runaway comma drift)", "%", 0.f, 100.f);
+		configParam(RETUNE_PARAM, 0.f, 0.5f, 0.f, "Retune Glide Speed (choral/string JI lock-in)", " ms", 0.f, 1000.f);
+		configParam(VIBRATO_PARAM, 0.f, 1.f, 0.f, "Vibrato / Pitch-Bend Pass-Through around JI Target", "%", 0.f, 100.f);
+		configParam(LIMIT_PARAM, 0.f, 1.f, 1.f, "Dynamic Tenney Complexity Ceiling (0% Pure Core -> 100% Full X-Limit)", "%", 0.f, 100.f);
+
+		configParam(PULL_CV_PARAM, -1.f, 1.f, 0.f, "Pull CV Attenuverter", "%", 0.f, 100.f);
+		configParam(MEMORY_CV_PARAM, -1.f, 1.f, 0.f, "Memory CV Attenuverter", "%", 0.f, 100.f);
+		configParam(GRAVITY_CV_PARAM, -1.f, 1.f, 0.f, "Gravity CV Attenuverter", "%", 0.f, 100.f);
+		configParam(RETUNE_CV_PARAM, -1.f, 1.f, 0.f, "Retune Glide CV Attenuverter", "%", 0.f, 100.f);
+		configParam(VIBRATO_CV_PARAM, -1.f, 1.f, 0.f, "Vibrato CV Attenuverter", "%", 0.f, 100.f);
+		configParam(LIMIT_CV_PARAM, -1.f, 1.f, 0.f, "Tenney Limit CV Attenuverter", "%", 0.f, 100.f);
+
+		configButton(TUNING_A_PARAM, "Tuning Snapshot A (Click: recall, Shift+Click: store)");
+		configButton(TUNING_B_PARAM, "Tuning Snapshot B (Click: recall, Shift+Click: store)");
+
+		configLight(HOLD_LIGHT, "Hold Active");
+		configLight(TUNING_A_LIGHT, "Tuning Snapshot A Active");
+		configLight(TUNING_B_LIGHT, "Tuning Snapshot B Active");
+		lights[HOLD_LIGHT].setBrightness(0.f);
+		lights[TUNING_A_LIGHT].setBrightness(1.f);
+		lights[TUNING_B_LIGHT].setBrightness(0.f);
+
 		configInput(VIN_INPUT, "V/Oct");
 		configInput(ROOT_INPUT, "Root V/Oct");
 		configInput(GATE_INPUT, "Polyphonic Gate (optional — restricts chord solving & display to held voices)");
-		configOutput(VOUT_OUTPUT, "V/Oct");
+		configInput(PULL_CV_INPUT, "JI Pull Strength CV (±5 V)");
+		configInput(MEMORY_CV_INPUT, "Adaptive Memory CV (±5 V)");
+		configInput(GRAVITY_CV_INPUT, "Adaptive Gravity CV (±5 V)");
+		configInput(RETUNE_CV_INPUT, "Retune Glide CV (±5 V)");
+		configInput(VIBRATO_CV_INPUT, "Vibrato Pass-Through CV (±5 V)");
+		configInput(LIMIT_CV_INPUT, "Dynamic Tenney Limit CV (±5 V)");
+		configInput(AB_TRIG_INPUT, "Tuning A <-> B Toggle Trigger");
+
+		configOutput(VOUT_OUTPUT, "V/Oct (Tuned X-Limit JI)");
+		configOutput(TRIG_OUTPUT, "Polyphonic Ratio-Change Trigger (10 V, 10 ms)");
+		configOutput(VROOT_OUTPUT, "Automatic Virtual Chord Fundamental (Mono V/Oct)");
+		configOutput(HD_OUTPUT, "Live Tenney Harmonic Distance / Tension CV (0..10 V)");
+		configOutput(ERROR_OUTPUT, "Polyphonic Cent Correction Δ¢ (±5 V = ±50c)");
+		configOutput(DRIFT_OUTPUT, "Adaptive JI Accumulated Comma Drift (±5 V = ±50c)");
 
 		configBypass(VIN_INPUT, VOUT_OUTPUT);
+
+		// Preload Tuning Snapshot A = 5-Limit Chromatic, B = 7-Limit Lattice
+		initDefaultTuningSlots();
 
 		leftExpander.producerMessage = &mLeftExpanderMsg[0];
 		leftExpander.consumerMessage = &mLeftExpanderMsg[1];
@@ -312,16 +498,177 @@ struct XLimitJIAutotuner : Module {
 		mParamDivider.setDivision(PARAM_CHECK_DIV);
 	}
 
+	void initDefaultTuningSlots() {
+		const auto& presets = vsworld::getAutotunerPresets();
+		auto fillFromPreset = [](TuningSnapshot& dst, const vsworld::AutotunerTuningPreset& p) {
+			for (int i = 0; i < NUM_GENERATORS; i++) {
+				dst.h[i] = p.h[i];
+				dst.s[i] = p.s[i];
+				dst.lb[i] = p.lb[i];
+				dst.ub[i] = p.ub[i];
+			}
+			dst.tenneyMetric = p.tenneyMetric;
+			dst.chordMode = CHORD_WITH_ROOT;
+			dst.guessBounds = 50.f;
+			dst.mutedAngles.clear();
+		};
+		fillFromPreset(mTuningSlots[0], presets[0]); // A = 5-Limit Chromatic
+		fillFromPreset(mTuningSlots[1], presets[1]); // B = 7-Limit Lattice
+		mActiveTuningSlot.store(0, std::memory_order_relaxed);
+	}
+
+	void capturePanelIntoSlot(TuningSnapshot& dst) {
+		for (int i = 0; i < NUM_GENERATORS; i++) {
+			dst.h[i] = clamp(static_cast<int>(std::round(params[H0_PARAM + i].getValue())), 1, 1024);
+			dst.s[i] = clamp(static_cast<int>(std::round(params[S0_PARAM + i].getValue())), 1, 1024);
+			dst.lb[i] = clamp(static_cast<int>(std::round(params[LB0_PARAM + i].getValue())), -30, 30);
+			dst.ub[i] = clamp(static_cast<int>(std::round(params[UB0_PARAM + i].getValue())), -30, 30);
+		}
+		dst.tenneyMetric = getTenneyMetric();
+		dst.chordMode = clamp(static_cast<int>(std::round(params[EUCLID_PARAM].getValue())), 0, 2);
+		dst.guessBounds = clamp(params[GUESSBOUND_PARAM].getValue(), 1.f, 150.f);
+		{
+			std::lock_guard<std::mutex> lock(mDisplayMutex);
+			dst.mutedAngles = mMutedAngles;
+		}
+	}
+
+	void applySlotToPanel(const TuningSnapshot& src) {
+		for (int i = 0; i < NUM_GENERATORS; i++) {
+			params[H0_PARAM + i].setValue(static_cast<float>(src.h[i]));
+			params[S0_PARAM + i].setValue(static_cast<float>(src.s[i]));
+			params[LB0_PARAM + i].setValue(static_cast<float>(src.lb[i]));
+			params[UB0_PARAM + i].setValue(static_cast<float>(src.ub[i]));
+		}
+		setTenneyMetric(src.tenneyMetric);
+		params[EUCLID_PARAM].setValue(static_cast<float>(clamp(src.chordMode, 0, 2)));
+		params[GUESSBOUND_PARAM].setValue(clamp(src.guessBounds, 1.f, 150.f));
+		{
+			std::lock_guard<std::mutex> lock(mDisplayMutex);
+			mMutedAngles = src.mutedAngles;
+		}
+		mMaskDirty.store(true, std::memory_order_release);
+		mMaskVersion.fetch_add(1, std::memory_order_release);
+		mForceParamCheck.store(true, std::memory_order_release);
+		syncPresetDropdownToCurrent();
+	}
+
+	void applyTuningPreset(int presetIdx) {
+		if (presetIdx < 0 || presetIdx >= vsworld::NUM_AUTOTUNER_PRESETS) return;
+		const auto& p = vsworld::getAutotunerPresets()[presetIdx];
+		for (int i = 0; i < NUM_GENERATORS; i++) {
+			params[H0_PARAM + i].setValue(static_cast<float>(p.h[i]));
+			params[S0_PARAM + i].setValue(static_cast<float>(p.s[i]));
+			params[LB0_PARAM + i].setValue(static_cast<float>(p.lb[i]));
+			params[UB0_PARAM + i].setValue(static_cast<float>(p.ub[i]));
+		}
+		setTenneyMetric(p.tenneyMetric);
+		params[PRESET_PARAM].setValue(static_cast<float>(presetIdx));
+		mLastPresetParam = presetIdx;
+		{
+			std::lock_guard<std::mutex> lock(mDisplayMutex);
+			mMutedAngles.clear();
+		}
+		mMaskDirty.store(true, std::memory_order_release);
+		mMaskVersion.fetch_add(1, std::memory_order_release);
+		mForceParamCheck.store(true, std::memory_order_release);
+	}
+
+	int detectMatchingPreset() const {
+		const auto& presets = vsworld::getAutotunerPresets();
+		const int curMetric = getTenneyMetric();
+		for (int pi = 0; pi < vsworld::NUM_AUTOTUNER_PRESETS; pi++) {
+			const auto& p = presets[pi];
+			if (p.tenneyMetric != curMetric) continue;
+			bool match = true;
+			for (int i = 0; i < NUM_GENERATORS; i++) {
+				const int lb = static_cast<int>(std::round(params[LB0_PARAM + i].value));
+				const int ub = static_cast<int>(std::round(params[UB0_PARAM + i].value));
+				if (lb != p.lb[i] || ub != p.ub[i]) { match = false; break; }
+				if (lb != 0 || ub != 0) {
+					const int h = static_cast<int>(std::round(params[H0_PARAM + i].value));
+					const int s = static_cast<int>(std::round(params[S0_PARAM + i].value));
+					if (h != p.h[i] || s != p.s[i]) { match = false; break; }
+				}
+			}
+			if (match) return pi;
+		}
+		return vsworld::NUM_AUTOTUNER_PRESETS; // Custom
+	}
+
+	void syncPresetDropdownToCurrent() {
+		const int detected = detectMatchingPreset();
+		params[PRESET_PARAM].setValue(static_cast<float>(detected));
+		mLastPresetParam = detected;
+	}
+
+	void toggleMutedAngle(float foldedOct) {
+		const double eqOct = vsworld::autotunerEquaveOctForMetric(getTenneyMetric());
+		double a = std::fmod(static_cast<double>(foldedOct), eqOct);
+		if (a < 0.0) a += eqOct;
+		const float af = static_cast<float>(a);
+		constexpr float TOL_OCT = 3.5f / 1200.f;
+		{
+			std::lock_guard<std::mutex> lock(mDisplayMutex);
+			for (auto it = mMutedAngles.begin(); it != mMutedAngles.end(); ++it) {
+				if (std::fabs(*it - af) <= TOL_OCT) {
+					mMutedAngles.erase(it);
+					mMaskDirty.store(true, std::memory_order_release);
+					mMaskVersion.fetch_add(1, std::memory_order_release);
+					return;
+				}
+			}
+			if (static_cast<int>(mMutedAngles.size()) < MAX_MUTED_ANGLES) {
+				mMutedAngles.push_back(af);
+			}
+		}
+		mMaskDirty.store(true, std::memory_order_release);
+		mMaskVersion.fetch_add(1, std::memory_order_release);
+	}
+
+	void clearMutedAngles() {
+		{
+			std::lock_guard<std::mutex> lock(mDisplayMutex);
+			mMutedAngles.clear();
+		}
+		mMaskDirty.store(true, std::memory_order_release);
+		mMaskVersion.fetch_add(1, std::memory_order_release);
+	}
+
+	void copyMutedAngles(std::vector<float>& dst) const {
+		std::lock_guard<std::mutex> lock(mDisplayMutex);
+		dst = mMutedAngles;
+	}
+
+	bool isPitchMutedAudio(double pitchOct, double eqOct) const {
+		if (mAudioMutedCount <= 0) return false;
+		double a = pitchOct - std::floor(pitchOct / eqOct) * eqOct;
+		if (a < 0.0) a += eqOct;
+		constexpr double TOL = 3.5 / 1200.0;
+		for (int i = 0; i < mAudioMutedCount; i++) {
+			double d = std::fabs(a - static_cast<double>(mAudioMutedAngles[i]));
+			if (d <= TOL || std::fabs(d - eqOct) <= TOL) return true;
+		}
+		return false;
+	}
+
 	void publishExpanderMessage(float rootF, bool gateConnected, uint16_t activeMask, int channels) {
+		if (!leftExpander.module && !rightExpander.module) {
+			mLastLeftExpanderMod = nullptr;
+			mLastRightExpanderMod = nullptr;
+			return;
+		}
 		const uint64_t ver = mScaleVersion.load(std::memory_order_relaxed);
-		bool changed = (ver != mLastPublishedExpanderVersion)
+		bool changed = (leftExpander.module != mLastLeftExpanderMod)
+			|| (rightExpander.module != mLastRightExpanderMod)
+			|| (ver != mLastPublishedExpanderVersion)
 			|| (rootF != mLastPublishedExpanderRoot)
 			|| (gateConnected != mLastPublishedExpanderGate)
 			|| (activeMask != mLastPublishedExpanderMask)
 			|| (channels != mLastPublishedExpanderChannels);
 		if (!changed) {
 			for (int c = 0; c < channels; c++) {
-				if (mCachedVout[c] != mLastPublishedExpanderVout[c]) {
+				if (mSlewOut[c] != mLastPublishedExpanderVout[c]) {
 					changed = true;
 					break;
 				}
@@ -332,14 +679,17 @@ struct XLimitJIAutotuner : Module {
 		}
 		auto fillMsg = [&](vsworld::AutotunerExpanderMessage* msg) {
 			msg->valid = true;
+			msg->sourceType = 0;
 			msg->scaleVersion = ver;
 			msg->tenneyMetric = getTenneyMetric();
 			msg->rootVoltage = rootF;
 			msg->gateConnected = gateConnected;
 			msg->activeMask = activeMask;
 			msg->voutChannels = channels;
+			msg->hasVoutD = true;
 			for (int c = 0; c < channels; c++) {
-				msg->vout[c] = mCachedVout[c];
+				msg->voutD[c] = mSlewOut[c];
+				msg->vout[c] = static_cast<float>(mSlewOut[c]);
 			}
 			for (int i = 0; i < NUM_GENERATORS; i++) {
 				msg->h[i] = static_cast<int>(mCurrParams[i]);
@@ -348,22 +698,32 @@ struct XLimitJIAutotuner : Module {
 				msg->ub[i] = static_cast<int>(mCurrParams[24 + i]);
 			}
 		};
-		fillMsg(static_cast<vsworld::AutotunerExpanderMessage*>(leftExpander.producerMessage));
-		leftExpander.requestMessageFlip();
-		fillMsg(static_cast<vsworld::AutotunerExpanderMessage*>(rightExpander.producerMessage));
-		rightExpander.requestMessageFlip();
+		if (leftExpander.module) {
+			fillMsg(static_cast<vsworld::AutotunerExpanderMessage*>(leftExpander.producerMessage));
+			leftExpander.requestMessageFlip();
+		}
+		if (rightExpander.module) {
+			fillMsg(static_cast<vsworld::AutotunerExpanderMessage*>(rightExpander.producerMessage));
+			rightExpander.requestMessageFlip();
+		}
+		mLastLeftExpanderMod = leftExpander.module;
+		mLastRightExpanderMod = rightExpander.module;
 		mLastPublishedExpanderVersion = ver;
 		mLastPublishedExpanderRoot = rootF;
 		mLastPublishedExpanderGate = gateConnected;
 		mLastPublishedExpanderMask = activeMask;
 		mLastPublishedExpanderChannels = channels;
 		for (int c = 0; c < channels; c++) {
-			mLastPublishedExpanderVout[c] = mCachedVout[c];
+			mLastPublishedExpanderVout[c] = mSlewOut[c];
 		}
 	}
 
 	void onReset(const ResetEvent& e) override {
 		Module::onReset(e);
+		initDefaultTuningSlots();
+		clearMutedAngles();
+		mAdaptive.reset();
+		mSlewInit.fill(false);
 		mForceParamCheck.store(true, std::memory_order_release);
 		mOutOfMemory = false;
 		mCachedMode = -1;
@@ -372,10 +732,73 @@ struct XLimitJIAutotuner : Module {
 		mChannelValid.fill(false);
 	}
 
+	static json_t* tuningSlotToJson(const TuningSnapshot& slot) {
+		json_t* j = json_object();
+		json_t* hJ = json_array();
+		json_t* sJ = json_array();
+		json_t* lbJ = json_array();
+		json_t* ubJ = json_array();
+		for (int i = 0; i < NUM_GENERATORS; i++) {
+			json_array_append_new(hJ, json_integer(slot.h[i]));
+			json_array_append_new(sJ, json_integer(slot.s[i]));
+			json_array_append_new(lbJ, json_integer(slot.lb[i]));
+			json_array_append_new(ubJ, json_integer(slot.ub[i]));
+		}
+		json_object_set_new(j, "h", hJ);
+		json_object_set_new(j, "s", sJ);
+		json_object_set_new(j, "lb", lbJ);
+		json_object_set_new(j, "ub", ubJ);
+		json_object_set_new(j, "tenneyMetric", json_integer(slot.tenneyMetric));
+		json_object_set_new(j, "chordMode", json_integer(slot.chordMode));
+		json_object_set_new(j, "guessBounds", json_real(slot.guessBounds));
+		json_t* mJ = json_array();
+		for (float a : slot.mutedAngles) json_array_append_new(mJ, json_real(a));
+		json_object_set_new(j, "muted", mJ);
+		return j;
+	}
+
+	static void tuningSlotFromJson(json_t* j, TuningSnapshot& slot) {
+		if (!j || !json_is_object(j)) return;
+		auto readArr = [&](const char* key, int* dst, int lo, int hi) {
+			json_t* a = json_object_get(j, key);
+			if (a && json_is_array(a)) {
+				size_t n = std::min(json_array_size(a), static_cast<size_t>(NUM_GENERATORS));
+				for (size_t i = 0; i < n; i++) {
+					dst[i] = clamp(static_cast<int>(json_integer_value(json_array_get(a, i))), lo, hi);
+				}
+			}
+		};
+		readArr("h", slot.h, 1, 1024);
+		readArr("s", slot.s, 1, 1024);
+		readArr("lb", slot.lb, -30, 30);
+		readArr("ub", slot.ub, -30, 30);
+		if (json_t* x = json_object_get(j, "tenneyMetric")) slot.tenneyMetric = clamp(static_cast<int>(json_integer_value(x)), 0, NUM_TENNEY_METRICS - 1);
+		if (json_t* x = json_object_get(j, "chordMode")) slot.chordMode = clamp(static_cast<int>(json_integer_value(x)), 0, 2);
+		if (json_t* x = json_object_get(j, "guessBounds")) slot.guessBounds = clamp(static_cast<float>(json_number_value(x)), 1.f, 150.f);
+		slot.mutedAngles.clear();
+		if (json_t* mJ = json_object_get(j, "muted")) {
+			if (json_is_array(mJ)) {
+				size_t n = std::min(json_array_size(mJ), static_cast<size_t>(MAX_MUTED_ANGLES));
+				for (size_t i = 0; i < n; i++) {
+					slot.mutedAngles.push_back(static_cast<float>(json_number_value(json_array_get(mJ, i))));
+				}
+			}
+		}
+	}
+
 	json_t* dataToJson() override {
 		json_t* rootJ = json_object();
 		json_object_set_new(rootJ, "monzoLimit", json_integer(getMonzoLimitIndex()));
 		json_object_set_new(rootJ, "tenneyMetric", json_integer(getTenneyMetric()));
+		json_object_set_new(rootJ, "activeSlot", json_integer(mActiveTuningSlot.load(std::memory_order_relaxed)));
+		json_object_set_new(rootJ, "slotA", tuningSlotToJson(mTuningSlots[0]));
+		json_object_set_new(rootJ, "slotB", tuningSlotToJson(mTuningSlots[1]));
+		json_t* mJ = json_array();
+		{
+			std::lock_guard<std::mutex> lock(mDisplayMutex);
+			for (float a : mMutedAngles) json_array_append_new(mJ, json_real(a));
+		}
+		json_object_set_new(rootJ, "mutedAngles", mJ);
 		return rootJ;
 	}
 
@@ -388,6 +811,24 @@ struct XLimitJIAutotuner : Module {
 		if (metricJ) {
 			setTenneyMetric(static_cast<int>(json_integer_value(metricJ)));
 		}
+		if (json_t* sJ = json_object_get(rootJ, "activeSlot")) {
+			mActiveTuningSlot.store(clamp(static_cast<int>(json_integer_value(sJ)), 0, 1), std::memory_order_relaxed);
+		}
+		if (json_t* jA = json_object_get(rootJ, "slotA")) tuningSlotFromJson(jA, mTuningSlots[0]);
+		if (json_t* jB = json_object_get(rootJ, "slotB")) tuningSlotFromJson(jB, mTuningSlots[1]);
+		if (json_t* mJ = json_object_get(rootJ, "mutedAngles")) {
+			if (json_is_array(mJ)) {
+				std::lock_guard<std::mutex> lock(mDisplayMutex);
+				mMutedAngles.clear();
+				size_t n = std::min(json_array_size(mJ), static_cast<size_t>(MAX_MUTED_ANGLES));
+				for (size_t i = 0; i < n; i++) {
+					mMutedAngles.push_back(static_cast<float>(json_number_value(json_array_get(mJ, i))));
+				}
+			}
+			mMaskDirty.store(true, std::memory_order_release);
+			mMaskVersion.fetch_add(1, std::memory_order_release);
+		}
+		syncPresetDropdownToCurrent();
 	}
 
 	int getMonzoLimitIndex() const {
@@ -734,6 +1175,7 @@ struct XLimitJIAutotuner : Module {
 
 		mNumPrimes = numPrimes;
 		for (int m = 0; m < numPrimes; m++) {
+			mUniquePrimes[m] = uniquePrimes[m];
 			mUniqueLog2[m] = static_cast<float>(uniqueLog2[m]);
 		}
 
@@ -900,28 +1342,51 @@ struct XLimitJIAutotuner : Module {
 		return true;
 	}
 
-	double findClosestInSorted(double target) const {
+	const Monzo* findClosestMonzoInSorted(double target, double eqOct) const {
 		const auto& vec = mVoltageList;
 		if (vec.empty())
-			return target;
+			return nullptr;
 
 		auto lower = std::lower_bound(vec.begin(), vec.end(), target,
 			[](const Monzo& a, double b) { return a.pitch < b; });
 
-		if (lower == vec.end())
-			return vec.back().pitch;
-		if (lower == vec.begin())
-			return vec.front().pitch;
-
-		double prev = (lower - 1)->pitch;
-		double next = lower->pitch;
-		return (std::abs(prev - target) < std::abs(next - target)) ? prev : next;
+		const Monzo* fallback = nullptr;
+		if (lower == vec.end()) fallback = &vec.back();
+		else if (lower == vec.begin()) fallback = &vec.front();
+		else {
+			double prev = (lower - 1)->pitch;
+			double next = lower->pitch;
+			fallback = (std::abs(prev - target) < std::abs(next - target)) ? &(*(lower - 1)) : &(*lower);
+		}
+		if (mAudioMutedCount <= 0 && mEffLimit >= 0.99f) {
+			return fallback;
+		}
+		// Search outward from lower for nearest unmuted monzo within limit
+		int baseIdx = static_cast<int>(std::distance(vec.begin(), lower));
+		const int n = static_cast<int>(vec.size());
+		const Monzo* best = nullptr;
+		double bestDist = 1e9;
+		for (int step = 0; step < 96; step++) {
+			int idxs[2] = { baseIdx - 1 - step, baseIdx + step };
+			for (int idx : idxs) {
+				if (idx < 0 || idx >= n) continue;
+				const Monzo& m = vec[idx];
+				double d = std::abs(m.pitch - target);
+				if (d >= bestDist) continue;
+				if (m.tenney <= mMaxAllowedTenney && !isPitchMutedAudio(m.pitch, eqOct)) {
+					best = &m;
+					bestDist = d;
+				}
+			}
+			if (best && bestDist < 0.08) break;
+		}
+		return best ? best : fallback;
 	}
 
-	double findClosestGuess(double target, double bounds) const {
+	const Monzo* findClosestMonzoGuess(double target, double bounds, double eqOct) const {
 		const auto& vec = mVoltageList;
 		if (vec.empty())
-			return target;
+			return nullptr;
 
 		auto lower = std::lower_bound(vec.begin(), vec.end(), target - bounds,
 			[](const Monzo& a, double b) { return a.pitch < b; });
@@ -929,19 +1394,34 @@ struct XLimitJIAutotuner : Module {
 			[](const Monzo& a, double b) { return a.pitch < b; });
 
 		if (lower == upper) {
-			// No monzo within [target - bounds, target + bounds); lower is already lower_bound(target)
-			if (lower == vec.end())
-				return vec.back().pitch;
-			if (lower == vec.begin())
-				return vec.front().pitch;
-			double prev = (lower - 1)->pitch;
-			double next = lower->pitch;
-			return (std::abs(prev - target) < std::abs(next - target)) ? prev : next;
+			return findClosestMonzoInSorted(target, eqOct);
 		}
 
-		auto minValueIt = std::min_element(lower, upper,
-			[](const Monzo& a, const Monzo& b) { return a.tenney < b.tenney; });
-		return minValueIt->pitch;
+		const Monzo* bestValid = nullptr;
+		const Monzo* bestAny = nullptr;
+		for (auto it = lower; it != upper; ++it) {
+			if (!bestAny || it->tenney < bestAny->tenney) {
+				bestAny = &(*it);
+			}
+			if (it->tenney <= mMaxAllowedTenney && !isPitchMutedAudio(it->pitch, eqOct)) {
+				if (!bestValid || it->tenney < bestValid->tenney) {
+					bestValid = &(*it);
+				}
+			}
+		}
+		return bestValid ? bestValid : (bestAny ? bestAny : findClosestMonzoInSorted(target, eqOct));
+	}
+
+	void fillPrimeExpArray(const Monzo* m, std::array<int16_t, MAX_UNIQUE_PRIMES>& outExp) const {
+		outExp.fill(0);
+		if (!m) return;
+		for (int p = 0; p < mNumPrimes; p++) {
+			int sum = 0;
+			for (int k = 0; k < NUM_GENERATORS; k++) {
+				sum += static_cast<int>(m->exp[k]) * static_cast<int>(mGenPrimeExp[k][p]);
+			}
+			outExp[p] = static_cast<int16_t>(sum);
+		}
 	}
 
 	static inline int pairIndex(int i, int j) {
@@ -965,11 +1445,22 @@ struct XLimitJIAutotuner : Module {
 		}
 	}
 
-	void solveChordGuess(int channels, const double* targets, double bounds, bool includeRoot, double* outHarmonics) {
+	void solveChordGuess(
+		int channels,
+		const double* targets,
+		double bounds,
+		bool includeRoot,
+		double eqOct,
+		double* outHarmonics,
+		std::array<std::array<int16_t, MAX_UNIQUE_PRIMES>, PORT_MAX_CHANNELS>& outExps,
+		float& outAvgPairHd
+	) {
+		outAvgPairHd = 0.f;
 		const auto& vec = mVoltageList;
 		if (vec.empty()) {
 			for (int c = 0; c < channels; c++) {
 				outHarmonics[c] = targets[c];
+				outExps[c].fill(0);
 			}
 			return;
 		}
@@ -983,22 +1474,15 @@ struct XLimitJIAutotuner : Module {
 				[](const Monzo& a, double b) { return a.pitch < b; });
 
 			if (lower == upper) {
-				const Monzo* chosen = nullptr;
-				if (lower == vec.end())
-					chosen = &vec.back();
-				else if (lower == vec.begin())
-					chosen = &vec.front();
-				else {
-					double prev = (lower - 1)->pitch;
-					double next = lower->pitch;
-					chosen = (std::abs(prev - target) < std::abs(next - target)) ? &(*(lower - 1)) : &(*lower);
-				}
+				const Monzo* chosen = findClosestMonzoInSorted(target, eqOct);
 				ChordCandidate& cand = mChordCands[c][0];
-				cand.pitch = chosen->pitch;
-				const float err = static_cast<float>(std::abs(chosen->pitch - target));
-				cand.rootTenney = includeRoot ? chosen->tenney : (err * 1e-2f + chosen->tenney * 1e-4f);
+				cand.pitch = chosen ? chosen->pitch : target;
+				const float err = static_cast<float>(std::abs(cand.pitch - target));
+				const float tny = chosen ? chosen->tenney : 0.f;
+				cand.rootTenney = includeRoot ? tny : (err * 1e-2f + tny * 1e-4f);
 				cand.tiePenalty = includeRoot ? (err * 1e-3f) : 0.f;
-				fillCandidatePrimeExp(*chosen, cand);
+				if (chosen) fillCandidatePrimeExp(*chosen, cand);
+				else cand.primeExp.fill(0);
 				mChordCandCounts[c] = 1;
 				continue;
 			}
@@ -1052,9 +1536,18 @@ struct XLimitJIAutotuner : Module {
 				}
 			};
 
+			// First pass: prefer unmuted monzos within dynamic Tenney Limit ceiling
 			for (auto it = lower; it != upper; ++it) {
+				if (it->tenney > mMaxAllowedTenney || isPitchMutedAudio(it->pitch, eqOct)) continue;
 				const float key = it->tenney + static_cast<float>(std::abs(it->pitch - target)) * 1e-3f;
 				insertUnique(&(*it), key, tenneySlots);
+			}
+			// Graceful fallback if all candidates in window were muted or above Limit ceiling
+			if (count == 0) {
+				for (auto it = lower; it != upper; ++it) {
+					const float key = it->tenney + static_cast<float>(std::abs(it->pitch - target)) * 1e-3f;
+					insertUnique(&(*it), key, tenneySlots);
+				}
 			}
 
 			if (!includeRoot && count < CHORD_MAX_CANDS) {
@@ -1281,16 +1774,202 @@ struct XLimitJIAutotuner : Module {
 			bnb.dfs(0, 0.f);
 		}
 
+		float pairSum = 0.f;
+		int pairCnt = 0;
 		for (int c = 0; c < channels; c++) {
 			outHarmonics[c] = mChordCands[c][bestChoice[c]].pitch;
+			outExps[c] = mChordCands[c][bestChoice[c]].primeExp;
+			for (int j = c + 1; j < channels; j++) {
+				pairSum += getPairDist(c, j, bestChoice[c], bestChoice[j]);
+				pairCnt++;
+			}
 		}
+		outAvgPairHd = (pairCnt > 0) ? (pairSum / static_cast<float>(pairCnt)) : 0.f;
+	}
+
+	void updateHarmonicTelemetry(
+		int activeCount,
+		const std::array<int, PORT_MAX_CHANNELS>& activeIdx,
+		const std::array<std::array<int16_t, MAX_UNIQUE_PRIMES>, PORT_MAX_CHANNELS>& activeExps,
+		float avgPairHd,
+		double eqOct
+	) {
+		const int eqPrime = std::max(2, vsworld::autotunerIgnoredPrimeForMetric(getTenneyMetric()));
+		if (activeCount <= 0) {
+			mLiveHdTargetVolts = 0.f;
+			mUiLiveHd.store(0.f, std::memory_order_relaxed);
+			mPendingRatioLine.clear();
+			mPendingWebEdges.clear();
+			mHudSnapshotDirty = true;
+			return;
+		}
+
+		// 1. Virtual Chord Root (acoustic fundamental even across inversions!)
+		std::array<float, PORT_MAX_CHANNELS> actVolts{};
+		std::array<const int16_t*, PORT_MAX_CHANNELS> expPtrs{};
+		for (int i = 0; i < activeCount; i++) {
+			actVolts[i] = static_cast<float>(mSolvedTargetV[activeIdx[i]]);
+			expPtrs[i] = activeExps[i].data();
+		}
+		mLiveVRootVolts = vsworld::computeVirtualChordRoot(
+			activeCount, actVolts.data(), expPtrs.data(), mUniqueLog2.data(), mNumPrimes, eqOct
+		);
+
+		// 2. Live Tenney Harmonic Distance / Tension CV (0..10 V)
+		float hdVal = avgPairHd;
+		if (activeCount == 1) {
+			float rootT = 0.f;
+			for (int p = 0; p < mNumPrimes; p++) {
+				rootT += mUniqueLog2[p] * static_cast<float>(std::abs(activeExps[0][p]));
+			}
+			hdVal = rootT;
+		}
+		mUiLiveHd.store(hdVal, std::memory_order_relaxed);
+		mLiveHdTargetVolts = clamp(hdVal * 1.15f, 0.f, 10.f);
+
+		// 3. Exact Ratio HUD line (up to 4 lowest/active voices) & Prime-Color Chord Web edges
+		mPendingRatioLine.clear();
+		const int showN = std::min(activeCount, 4);
+		for (int i = 0; i < showN; i++) {
+			const int c = activeIdx[i];
+			if (i > 0) mPendingRatioLine += " ";
+			mPendingRatioLine += vsworld::formatMonzoRatioEquave(
+				mUniquePrimes.data(), activeExps[i].data(), mNumPrimes, eqPrime, static_cast<double>(mCachedHarmonic[c])
+			);
+		}
+		mPendingWebEdges.clear();
+		const int webN = std::min(activeCount, 8);
+		for (int i = 0; i < webN; i++) {
+			for (int j = i + 1; j < webN; j++) {
+				const int mp = vsworld::computePairMaxPrime(
+					mUniquePrimes.data(), activeExps[i].data(), activeExps[j].data(), mNumPrimes, eqPrime
+				);
+				mPendingWebEdges.push_back({ i, j, mp });
+			}
+		}
+		mHudSnapshotDirty = true;
 	}
 
 	void process(const ProcessArgs& args) override {
+		const float dt = args.sampleTime;
+
+		// Sample-accurate Tuning A <-> B toggle trigger input
+		if (inputs[AB_TRIG_INPUT].isConnected() && mAbTrigIn.process(rescale(inputs[AB_TRIG_INPUT].getVoltage(), 0.1f, 1.f, 0.f, 1.f))) {
+			const int curSlot = clamp(mActiveTuningSlot.load(std::memory_order_relaxed), 0, 1);
+			mPendingTuningCmd.store((1 - curSlot) + 1, std::memory_order_release);
+		}
+
 		const bool forced = mForceParamCheck.exchange(false, std::memory_order_acquire);
-		if (forced || mParamDivider.process()) {
+		const bool ctrlTick = forced || mParamDivider.process() || !mCtrlInit;
+		if (ctrlTick) {
+			mCtrlInit = true;
+
+			// Handle queued Preset load, Tuning A/B recall/store, Reset Drift & Clear Mask commands
+			const int reqPreset = mPendingPresetLoad.exchange(-1, std::memory_order_acq_rel);
+			if (reqPreset >= 0 && reqPreset < vsworld::NUM_AUTOTUNER_PRESETS) {
+				applyTuningPreset(reqPreset);
+			}
+			else {
+				const int pParam = clamp(static_cast<int>(std::round(params[PRESET_PARAM].getValue())), 0, vsworld::NUM_AUTOTUNER_PRESETS);
+				if (pParam != mLastPresetParam) {
+					mLastPresetParam = pParam;
+					if (pParam < vsworld::NUM_AUTOTUNER_PRESETS) {
+						applyTuningPreset(pParam);
+					}
+				}
+			}
+
+			if (mResetDriftBtnTrig.process(params[RESET_DRIFT_PARAM].getValue() >= 0.5f)
+				|| mPendingResetDrift.exchange(false, std::memory_order_acq_rel)) {
+				mAdaptive.reset();
+				mSlewDriftOct = 0.f;
+				mUiLiveDriftCents.store(0.f, std::memory_order_relaxed);
+			}
+			if (mClearMaskBtnTrig.process(params[CLEAR_MASK_PARAM].getValue() >= 0.5f)
+				|| mPendingClearMask.exchange(false, std::memory_order_acq_rel)) {
+				clearMutedAngles();
+			}
+			if (mTuningABtnTrig.process(params[TUNING_A_PARAM].getValue() >= 0.5f)) {
+				mPendingTuningCmd.store(1, std::memory_order_release);
+			}
+			if (mTuningBBtnTrig.process(params[TUNING_B_PARAM].getValue() >= 0.5f)) {
+				mPendingTuningCmd.store(2, std::memory_order_release);
+			}
+
+			const int tCmd = mPendingTuningCmd.exchange(0, std::memory_order_acq_rel);
+			if (tCmd == 1 || tCmd == 2) {
+				const int tgt = tCmd - 1;
+				const int cur = clamp(mActiveTuningSlot.load(std::memory_order_relaxed), 0, 1);
+				if (tgt != cur) {
+					capturePanelIntoSlot(mTuningSlots[cur]);
+					mActiveTuningSlot.store(tgt, std::memory_order_relaxed);
+					applySlotToPanel(mTuningSlots[tgt]);
+				}
+			}
+			else if (tCmd == 3 || tCmd == 4) {
+				const int tgt = tCmd - 3;
+				capturePanelIntoSlot(mTuningSlots[tgt]);
+				mActiveTuningSlot.store(tgt, std::memory_order_relaxed);
+			}
+
+			// Copy click-mask into audio-thread cache when changed
+			if (mMaskDirty.exchange(false, std::memory_order_acq_rel)) {
+				std::unique_lock<std::mutex> lock(mDisplayMutex, std::try_to_lock);
+				if (lock.owns_lock()) {
+					mAudioMutedCount = std::min(static_cast<int>(mMutedAngles.size()), MAX_MUTED_ANGLES);
+					for (int i = 0; i < mAudioMutedCount; i++) {
+						mAudioMutedAngles[i] = mMutedAngles[i];
+					}
+				}
+				else {
+					mMaskDirty.store(true, std::memory_order_release);
+				}
+			}
+
+			// Read 6 Flagship Cosmic Faders + 6 Bipolar CV Attenuverters (ONLY at 1.5 kHz ctrlTick!)
+			const float pullCv = inputs[PULL_CV_INPUT].isConnected()
+				? (inputs[PULL_CV_INPUT].getVoltage() * 0.2f * params[PULL_CV_PARAM].getValue()) : 0.f;
+			const float memCv = inputs[MEMORY_CV_INPUT].isConnected()
+				? (inputs[MEMORY_CV_INPUT].getVoltage() * 0.2f * params[MEMORY_CV_PARAM].getValue()) : 0.f;
+			const float gravCv = inputs[GRAVITY_CV_INPUT].isConnected()
+				? (inputs[GRAVITY_CV_INPUT].getVoltage() * 0.2f * params[GRAVITY_CV_PARAM].getValue()) : 0.f;
+			const float retCv = inputs[RETUNE_CV_INPUT].isConnected()
+				? (inputs[RETUNE_CV_INPUT].getVoltage() * 0.1f * params[RETUNE_CV_PARAM].getValue()) : 0.f;
+			const float vibCv = inputs[VIBRATO_CV_INPUT].isConnected()
+				? (inputs[VIBRATO_CV_INPUT].getVoltage() * 0.2f * params[VIBRATO_CV_PARAM].getValue()) : 0.f;
+			const float limCv = inputs[LIMIT_CV_INPUT].isConnected()
+				? (inputs[LIMIT_CV_INPUT].getVoltage() * 0.2f * params[LIMIT_CV_PARAM].getValue()) : 0.f;
+
+			mEffPull = clamp(params[PULL_PARAM].getValue() + pullCv, 0.f, 1.f);
+			mEffMemory = clamp(params[MEMORY_PARAM].getValue() + memCv, 0.f, 1.f);
+			mEffGravity = clamp(params[GRAVITY_PARAM].getValue() + gravCv, 0.f, 1.f);
+			mEffRetuneSec = clamp(params[RETUNE_PARAM].getValue() + retCv, 0.f, 0.5f);
+			mEffVibrato = clamp(params[VIBRATO_PARAM].getValue() + vibCv, 0.f, 1.f);
+			mEffLimit = clamp(params[LIMIT_PARAM].getValue() + limCv, 0.f, 1.f);
+			mMaxAllowedTenney = (mEffLimit >= 0.99f) ? 1e6f : (1.6f + mEffLimit * 14.4f);
+
+			const int trIdx = clamp(static_cast<int>(std::round(params[TRANSPOSE_PARAM].getValue())), 0, vsworld::NUM_AUTOTUNER_TRANSPOSE - 1);
+			mTransposeOct = vsworld::getAutotunerTransposeOpts()[trIdx].octShift;
+			mHoldOn = (params[HOLD_PARAM].getValue() >= 0.5f);
+
+			if (std::fabs(mEffRetuneSec - mLastRetuneSec) > 1e-4f || dt != mLastSampleTime) {
+				mRetuneAlpha = (mEffRetuneSec > 0.001f) ? (1.f - std::exp(-dt / (mEffRetuneSec * 0.32f))) : 1.f;
+				mLastRetuneSec = mEffRetuneSec;
+				mLastSampleTime = dt;
+			}
+
+			if (mEffMemory <= 0.005f && std::fabs(mAdaptive.driftOct) > 1e-6) {
+				mAdaptive.driftOct = 0.0;
+				mUiLiveDriftCents.store(0.f, std::memory_order_relaxed);
+			}
+
 			updateCurrentParams();
 			updateButtonLights();
+			const int activeSlot = mActiveTuningSlot.load(std::memory_order_relaxed);
+			lights[HOLD_LIGHT].setBrightness(mHoldOn ? 1.f : 0.f);
+			lights[TUNING_A_LIGHT].setBrightness(activeSlot == 0 ? 1.f : 0.f);
+			lights[TUNING_B_LIGHT].setBrightness(activeSlot == 1 ? 1.f : 0.f);
+
 			const int curMetric = getTenneyMetric();
 			const bool metricChanged = (curMetric != mLastBuiltTenneyMetric);
 			if (forced || metricChanged || mCurrParams != mHistoricParams) {
@@ -1302,6 +1981,7 @@ struct XLimitJIAutotuner : Module {
 					mHistoricParams = mCurrParams;
 					mLastBuiltTenneyMetric = curMetric;
 					mScaleBuilt = true;
+					syncPresetDropdownToCurrent();
 				}
 				else {
 					mHistoricParams = mCurrParams;
@@ -1311,14 +1991,31 @@ struct XLimitJIAutotuner : Module {
 					lights[MONZO_LIGHT].setBrightness(1.f);
 				}
 			}
+
+			// Non-blocking HUD snapshot flush
+			if (mHudSnapshotDirty) {
+				std::unique_lock<std::mutex> lock(mDisplayMutex, std::try_to_lock);
+				if (lock.owns_lock()) {
+					mUiRatioLine = mPendingRatioLine;
+					mUiWebEdges = mPendingWebEdges;
+					mHudSnapshotDirty = false;
+					mUiHudVersion.fetch_add(1, std::memory_order_release);
+				}
+			}
 		}
 
 		const int channels = std::max(1, inputs[VIN_INPUT].getChannels());
 		outputs[VOUT_OUTPUT].setChannels(channels);
+		const bool trigConn = outputs[TRIG_OUTPUT].isConnected();
+		const bool errConn = outputs[ERROR_OUTPUT].isConnected();
+		if (trigConn) outputs[TRIG_OUTPUT].setChannels(channels);
+		if (errConn) outputs[ERROR_OUTPUT].setChannels(channels);
 
 		const float rootF = inputs[ROOT_INPUT].getVoltage();
-		const double baseVoltage = static_cast<double>(rootF);
+		const double baseNoDrift = static_cast<double>(rootF) + mTransposeOct;
+		const double eqOct = vsworld::autotunerEquaveOctForMetric(getTenneyMetric());
 		const uint64_t scaleVersion = mScaleVersion.load(std::memory_order_relaxed);
+		const uint64_t maskVersion = mMaskVersion.load(std::memory_order_relaxed);
 		const ProcessMode mode = mActiveMode;
 		const ChordMode chordMode = (mode == MODE_GUESS && channels > 1) ? mChordMode : CHORD_OFF;
 		const int modeKey = static_cast<int>(mode) + (static_cast<int>(chordMode) * 16);
@@ -1327,20 +2024,25 @@ struct XLimitJIAutotuner : Module {
 			: 0.0;
 
 		const bool globalDirty = (scaleVersion != mCachedScaleVersion)
+			|| (maskVersion != mCachedMaskVer)
 			|| (modeKey != mCachedMode)
 			|| (modeParam != mCachedModeParam)
-			|| (rootF != mCachedRoot);
+			|| (rootF != mCachedRoot)
+			|| (std::fabs(mEffLimit - mCachedLimitKey) > 1e-2f)
+			|| (std::fabs(mTransposeOct - mCachedTransposeKey) > 1e-6);
 
-		// Optional polyphonic Gate input: when connected, only held voices (gate >= 0.5V)
-		// participate in pairwise Tenney chord solving and the Tuning Circle display.
-		// Released voices hold their last quantized voltage for smooth ADSR release tails.
 		const bool gateConnected = inputs[GATE_INPUT].isConnected();
 		uint16_t activeMask = 0;
 		std::array<int, PORT_MAX_CHANNELS> activeIdx{};
+		std::array<bool, PORT_MAX_CHANNELS> gateRose{};
 		int activeCount = 0;
+		bool anyGateRose = false;
 		for (int c = 0; c < channels; c++) {
-			const bool active = !gateConnected || (inputs[GATE_INPUT].getPolyVoltage(c) >= 0.5f);
-			if (active) {
+			const bool gHigh = !gateConnected || (inputs[GATE_INPUT].getPolyVoltage(c) >= 0.5f);
+			gateRose[c] = gateConnected && gHigh && !mPrevGateHigh[c];
+			if (gateRose[c]) anyGateRose = true;
+			mPrevGateHigh[c] = gHigh;
+			if (gHigh) {
 				activeMask |= static_cast<uint16_t>(1u << c);
 				activeIdx[activeCount++] = c;
 			}
@@ -1350,139 +2052,243 @@ struct XLimitJIAutotuner : Module {
 			|| (activeMask != mCachedActiveMask)
 			|| (channels != mCachedChannels);
 
+		std::array<float, PORT_MAX_CHANNELS> vins{};
+		for (int c = 0; c < channels; c++) {
+			vins[c] = inputs[VIN_INPUT].getPolyVoltage(c);
+		}
+
+		// Vibrato / pitch-bend deadband: suppresses re-snapping while player bends smoothly around a locked ratio
+		const float vibDeadbandOct = (mEffVibrato > 0.005f) ? (0.015f + 0.095f * mEffVibrato) : 0.f;
+
+		auto needsResnapForVoice = [&](int c) -> bool {
+			if (!mChannelValid[c]) return true;
+			if (mHoldOn) {
+				return gateConnected ? gateRose[c] : false;
+			}
+			const float dv = std::fabs(vins[c] - mVinSnapAnchor[c]);
+			if (vibDeadbandOct > 0.f) {
+				return dv > vibDeadbandOct;
+			}
+			return vins[c] != mCachedVin[c];
+		};
+
+		bool solvedNow = false;
+		float solvedAvgHd = 0.f;
+		std::array<std::array<int16_t, MAX_UNIQUE_PRIMES>, PORT_MAX_CHANNELS> activeExps{};
+
 		if (chordMode != CHORD_OFF) {
-			bool anyActiveChanged = globalDirty || maskChanged;
-			std::array<float, PORT_MAX_CHANNELS> vins{};
+			bool anyActiveChanged = globalDirty || (mHoldOn ? (gateConnected && anyGateRose) : maskChanged);
 			for (int c = 0; c < channels; c++) {
-				vins[c] = inputs[VIN_INPUT].getPolyVoltage(c);
 				const bool active = ((activeMask >> c) & 1u) != 0;
 				if (!active && !mChannelValid[c]) {
-					// Initialize unseen inactive channel once so it never outputs stale 0V
-					const double h = findClosestGuess(static_cast<double>(vins[c]) - baseVoltage, mGuessBoundsOct);
+					const Monzo* m = findClosestMonzoGuess(static_cast<double>(vins[c]) - baseNoDrift, mGuessBoundsOct, eqOct);
+					const double h = m ? m->pitch : (static_cast<double>(vins[c]) - baseNoDrift);
 					mCachedVin[c] = vins[c];
+					mVinSnapAnchor[c] = vins[c];
 					mCachedHarmonic[c] = static_cast<float>(h);
-					mCachedVout[c] = static_cast<float>(clampD(baseVoltage + h, -10.0, 10.0));
+					mPrevSnappedHarmonic[c] = static_cast<float>(h);
+					mSolvedTargetV[c] = clampD(baseNoDrift + h, -10.0, 10.0);
+					mCachedVout[c] = static_cast<float>(mSolvedTargetV[c]);
 					mChannelValid[c] = true;
 				}
-				if (active && (!mChannelValid[c] || vins[c] != mCachedVin[c])) {
+				if (active && needsResnapForVoice(c)) {
 					anyActiveChanged = true;
 				}
 			}
 
-			if (!anyActiveChanged) {
-				for (int c = 0; c < channels; c++) {
-					outputs[VOUT_OUTPUT].setVoltage(mCachedVout[c], c);
-				}
-				publishExpanderMessage(rootF, gateConnected, activeMask, channels);
-				return;
-			}
+			if (anyActiveChanged) {
+				const double solveBase = baseNoDrift + ((mEffMemory > 0.005f) ? mAdaptive.driftOct : 0.0);
+				std::array<double, PORT_MAX_CHANNELS> rawSolved{};
 
-			if (activeCount >= 2) {
-				std::array<double, PORT_MAX_CHANNELS> activeTargets{};
-				std::array<double, PORT_MAX_CHANNELS> activeHarmonics{};
-				for (int i = 0; i < activeCount; i++) {
-					activeTargets[i] = static_cast<double>(vins[activeIdx[i]]) - baseVoltage;
-				}
-				solveChordGuess(activeCount, activeTargets.data(), mGuessBoundsOct, chordMode == CHORD_WITH_ROOT, activeHarmonics.data());
+				if (activeCount >= 2) {
+					std::array<double, PORT_MAX_CHANNELS> activeTargets{};
+					std::array<double, PORT_MAX_CHANNELS> activeHarmonics{};
+					for (int i = 0; i < activeCount; i++) {
+						activeTargets[i] = static_cast<double>(vins[activeIdx[i]]) - solveBase;
+					}
+					solveChordGuess(activeCount, activeTargets.data(), mGuessBoundsOct, chordMode == CHORD_WITH_ROOT, eqOct,
+						activeHarmonics.data(), activeExps, solvedAvgHd);
 
-				for (int i = 0; i < activeCount; i++) {
-					const int c = activeIdx[i];
-					const float voutF = static_cast<float>(clampD(baseVoltage + activeHarmonics[i], -10.0, 10.0));
+					for (int i = 0; i < activeCount; i++) {
+						rawSolved[i] = baseNoDrift + activeHarmonics[i];
+					}
+					mAdaptive.onChordSolved(activeCount, rawSolved.data(), mEffMemory, mEffGravity);
+					const double finalBase = baseNoDrift + mAdaptive.driftOct;
+
+					for (int i = 0; i < activeCount; i++) {
+						const int c = activeIdx[i];
+						const float hF = static_cast<float>(activeHarmonics[i]);
+						if (mChannelValid[c] && std::fabs(hF - mPrevSnappedHarmonic[c]) > (2.f / 1200.f)) {
+							mTrigPulses[c].trigger(0.010f);
+						}
+						mPrevSnappedHarmonic[c] = hF;
+						mCachedVin[c] = vins[c];
+						mVinSnapAnchor[c] = vins[c];
+						mCachedHarmonic[c] = hF;
+						mSolvedTargetV[c] = clampD(finalBase + activeHarmonics[i], -10.0, 10.0);
+						mCachedVout[c] = static_cast<float>(mSolvedTargetV[c]);
+						mChannelValid[c] = true;
+						mAnglesUsed[i].store(hF, std::memory_order_relaxed);
+					}
+				}
+				else if (activeCount == 1) {
+					const int c = activeIdx[0];
+					const Monzo* m = findClosestMonzoGuess(static_cast<double>(vins[c]) - solveBase, mGuessBoundsOct, eqOct);
+					const double h = m ? m->pitch : (static_cast<double>(vins[c]) - solveBase);
+					fillPrimeExpArray(m, activeExps[0]);
+					rawSolved[0] = baseNoDrift + h;
+					mAdaptive.onChordSolved(1, rawSolved.data(), mEffMemory, mEffGravity);
+					const double finalBase = baseNoDrift + mAdaptive.driftOct;
+					const float hF = static_cast<float>(h);
+					if (mChannelValid[c] && std::fabs(hF - mPrevSnappedHarmonic[c]) > (2.f / 1200.f)) {
+						mTrigPulses[c].trigger(0.010f);
+					}
+					mPrevSnappedHarmonic[c] = hF;
 					mCachedVin[c] = vins[c];
-					mCachedVout[c] = voutF;
-					mCachedHarmonic[c] = static_cast<float>(activeHarmonics[i]);
+					mVinSnapAnchor[c] = vins[c];
+					mCachedHarmonic[c] = hF;
+					mSolvedTargetV[c] = clampD(finalBase + h, -10.0, 10.0);
+					mCachedVout[c] = static_cast<float>(mSolvedTargetV[c]);
 					mChannelValid[c] = true;
-					mAnglesUsed[i].store(mCachedHarmonic[c], std::memory_order_relaxed);
+					mAnglesUsed[0].store(hF, std::memory_order_relaxed);
 				}
+
+				mAnglesUsedCount.store(activeCount, std::memory_order_release);
+				mUiLiveDriftCents.store(static_cast<float>(mAdaptive.driftOct * 1200.0), std::memory_order_relaxed);
+				solvedNow = true;
 			}
-			else if (activeCount == 1) {
-				const int c = activeIdx[0];
-				const double h = findClosestGuess(static_cast<double>(vins[c]) - baseVoltage, mGuessBoundsOct);
-				const float voutF = static_cast<float>(clampD(baseVoltage + h, -10.0, 10.0));
-				mCachedVin[c] = vins[c];
-				mCachedVout[c] = voutF;
-				mCachedHarmonic[c] = static_cast<float>(h);
-				mChannelValid[c] = true;
-				mAnglesUsed[0].store(mCachedHarmonic[c], std::memory_order_relaxed);
-			}
+		}
+		else {
+			const int maxIdx = static_cast<int>(mVoltageList.size()) - 1;
+			bool anySolved = globalDirty || maskChanged;
+			std::array<double, PORT_MAX_CHANNELS> rawSolved{};
 
 			for (int c = 0; c < channels; c++) {
-				outputs[VOUT_OUTPUT].setVoltage(mCachedVout[c], c);
-			}
-			mAnglesUsedCount.store(activeCount, std::memory_order_release);
+				const float vinF = vins[c];
+				const bool active = ((activeMask >> c) & 1u) != 0;
+				if (!active && mChannelValid[c]) continue;
+				if (!globalDirty && c < mCachedChannels && !needsResnapForVoice(c)) continue;
 
+				const double currVoltage = static_cast<double>(vinF);
+				const Monzo* chosenM = nullptr;
+				double harmonicVoltage = 0.0;
+				if (mode == MODE_REMAP) {
+					if (maxIdx >= 0) {
+						int step = static_cast<int>(std::round(mRemapKeysPerOct * (currVoltage - baseNoDrift)));
+						int idx = clamp(step + mVoltageListZeroIdx, 0, maxIdx);
+						chosenM = &mVoltageList[idx];
+						harmonicVoltage = chosenM->pitch;
+					}
+				}
+				else if (mode == MODE_GUESS) {
+					chosenM = findClosestMonzoGuess(currVoltage - baseNoDrift, mGuessBoundsOct, eqOct);
+					harmonicVoltage = chosenM ? chosenM->pitch : (currVoltage - baseNoDrift);
+				}
+				else {
+					chosenM = findClosestMonzoInSorted(currVoltage - baseNoDrift, eqOct);
+					harmonicVoltage = chosenM ? chosenM->pitch : (currVoltage - baseNoDrift);
+				}
+
+				const float hF = static_cast<float>(harmonicVoltage);
+				if (mChannelValid[c] && std::fabs(hF - mPrevSnappedHarmonic[c]) > (2.f / 1200.f)) {
+					mTrigPulses[c].trigger(0.010f);
+				}
+				mPrevSnappedHarmonic[c] = hF;
+				mCachedVin[c] = vinF;
+				mVinSnapAnchor[c] = vinF;
+				mCachedHarmonic[c] = hF;
+				mSolvedTargetV[c] = clampD(baseNoDrift + harmonicVoltage, -10.0, 10.0);
+				mCachedVout[c] = static_cast<float>(mSolvedTargetV[c]);
+				mChannelValid[c] = true;
+				fillPrimeExpArray(chosenM, mSolvedPrimeExps[c]);
+				anySolved = true;
+			}
+
+			if (anySolved) {
+				for (int i = 0; i < activeCount; i++) {
+					const int c = activeIdx[i];
+					mAnglesUsed[i].store(mCachedHarmonic[c], std::memory_order_relaxed);
+					activeExps[i] = mSolvedPrimeExps[c];
+					rawSolved[i] = static_cast<double>(mSolvedTargetV[c]);
+				}
+				mAnglesUsedCount.store(activeCount, std::memory_order_release);
+				// Compute pairwise average HD for telemetry even in solo/remap mode
+				float pSum = 0.f;
+				int pCnt = 0;
+				for (int i = 0; i < activeCount; i++) {
+					for (int j = i + 1; j < activeCount; j++) {
+						float d = 0.f;
+						for (int p = 0; p < mNumPrimes; p++) {
+							d += mUniqueLog2[p] * static_cast<float>(std::abs(static_cast<int>(activeExps[i][p]) - static_cast<int>(activeExps[j][p])));
+						}
+						pSum += d;
+						pCnt++;
+					}
+				}
+				solvedAvgHd = (pCnt > 0) ? (pSum / static_cast<float>(pCnt)) : 0.f;
+				solvedNow = true;
+			}
+		}
+
+		if (solvedNow) {
+			updateHarmonicTelemetry(activeCount, activeIdx, activeExps, solvedAvgHd, eqOct);
 			mCachedScaleVersion = scaleVersion;
+			mCachedMaskVer = maskVersion;
 			mCachedMode = modeKey;
 			mCachedModeParam = modeParam;
 			mCachedRoot = rootF;
+			mCachedLimitKey = mEffLimit;
+			mCachedTransposeKey = mTransposeOct;
 			mCachedChannels = channels;
 			mCachedActiveMask = activeMask;
 			mCachedGateConnected = gateConnected;
-			publishExpanderMessage(rootF, gateConnected, activeMask, channels);
-			return;
 		}
 
-		const int maxIdx = static_cast<int>(mVoltageList.size()) - 1;
+		// Continuous Articulation Stage (48 kHz, ZERO std::exp / std::pow!):
+		// Vibrato pass-through -> Pull (Dry <-> Pure JI) -> Retune Glide -> 6 Harmonic Outputs!
+		const float hdAlpha = std::min(1.f, dt * 45.f);
+		mLiveHdSmoothVolts += (mLiveHdTargetVolts - mLiveHdSmoothVolts) * hdAlpha;
+		mSlewDriftOct += (static_cast<float>(mAdaptive.driftOct) - mSlewDriftOct) * hdAlpha;
 
 		for (int c = 0; c < channels; c++) {
-			const float vinF = inputs[VIN_INPUT].getPolyVoltage(c);
-			const bool active = ((activeMask >> c) & 1u) != 0;
-
-			if (!active && mChannelValid[c]) {
-				// Hold last quantized pitch while gate is low (clean ADSR release tail)
-				outputs[VOUT_OUTPUT].setVoltage(mCachedVout[c], c);
-				continue;
+			double jiV = mSolvedTargetV[c];
+			// Expressive Vibrato / Pitch-Bend pass-through around the pure JI target
+			if (mEffVibrato > 0.005f && ((activeMask >> c) & 1u) != 0u) {
+				const double bend = clampD(static_cast<double>(vins[c] - mVinSnapAnchor[c]), -static_cast<double>(vibDeadbandOct), static_cast<double>(vibDeadbandOct));
+				jiV += bend * static_cast<double>(mEffVibrato);
 			}
-			if (!globalDirty && c < mCachedChannels && mChannelValid[c] && vinF == mCachedVin[c]) {
-				outputs[VOUT_OUTPUT].setVoltage(mCachedVout[c], c);
-				continue;
-			}
-
-			const double currVoltage = static_cast<double>(vinF);
-			double harmonicVoltage = 0.0;
-			double vout = 0.0;
-
-			if (mode == MODE_REMAP) {
-				if (maxIdx < 0) {
-					harmonicVoltage = 0.0;
-					vout = clampD(currVoltage, -10.0, 10.0);
-				}
-				else {
-					int step = static_cast<int>(std::round(mRemapKeysPerOct * (currVoltage - baseVoltage)));
-					int idx = clamp(step + mVoltageListZeroIdx, 0, maxIdx);
-					harmonicVoltage = mVoltageList[idx].pitch;
-					vout = clampD(baseVoltage + harmonicVoltage, -10.0, 10.0);
-				}
-			}
-			else if (mode == MODE_GUESS) {
-				harmonicVoltage = findClosestGuess(currVoltage - baseVoltage, mGuessBoundsOct);
-				vout = clampD(baseVoltage + harmonicVoltage, -10.0, 10.0);
+			// Pull Strength: 0% raw input -> 100% pure X-Limit JI (computed in exact float64!)
+			const double vinD = static_cast<double>(vins[c]);
+			const double targetOut = clampD(vinD + (jiV - vinD) * static_cast<double>(mEffPull), -10.0, 10.0);
+			if (!mSlewInit[c] || mEffRetuneSec <= 0.001f) {
+				mSlewOut[c] = targetOut;
+				mSlewInit[c] = true;
 			}
 			else {
-				harmonicVoltage = findClosestInSorted(currVoltage - baseVoltage);
-				vout = clampD(baseVoltage + harmonicVoltage, -10.0, 10.0);
+				const double diff = targetOut - mSlewOut[c];
+				if (std::fabs(diff) > 1e-7) {
+					mSlewOut[c] += diff * static_cast<double>(mRetuneAlpha);
+				}
+				else {
+					mSlewOut[c] = targetOut;
+				}
 			}
 
-			const float voutF = static_cast<float>(vout);
-			mCachedVin[c] = vinF;
-			mCachedVout[c] = voutF;
-			mCachedHarmonic[c] = static_cast<float>(harmonicVoltage);
-			mChannelValid[c] = true;
-			outputs[VOUT_OUTPUT].setVoltage(voutF, c);
+			const float outF = static_cast<float>(mSlewOut[c]);
+			outputs[VOUT_OUTPUT].setVoltage(outF, c);
+			if (trigConn) {
+				outputs[TRIG_OUTPUT].setVoltage(mTrigPulses[c].process(dt) ? 10.f : 0.f, c);
+			}
+			if (errConn) {
+				// ±5 V = ±50 cents (1 V per 10 cents)
+				outputs[ERROR_OUTPUT].setVoltage(clamp((outF - vins[c]) * 120.f, -5.f, 5.f), c);
+			}
 		}
 
-		for (int i = 0; i < activeCount; i++) {
-			mAnglesUsed[i].store(mCachedHarmonic[activeIdx[i]], std::memory_order_relaxed);
-		}
-		mAnglesUsedCount.store(activeCount, std::memory_order_release);
+		outputs[VROOT_OUTPUT].setVoltage(mLiveVRootVolts);
+		outputs[HD_OUTPUT].setVoltage(mLiveHdSmoothVolts);
+		outputs[DRIFT_OUTPUT].setVoltage(clamp(mSlewDriftOct * 120.f, -5.f, 5.f));
 
-		mCachedScaleVersion = scaleVersion;
-		mCachedMode = modeKey;
-		mCachedModeParam = modeParam;
-		mCachedRoot = rootF;
-		mCachedChannels = channels;
-		mCachedActiveMask = activeMask;
-		mCachedGateConnected = gateConnected;
 		publishExpanderMessage(rootF, gateConnected, activeMask, channels);
 	}
 };
@@ -1607,26 +2413,12 @@ struct TuningCircleBg : Widget {
 	static constexpr float RADIUS_INNER_MM = 5.4f;
 
 	std::vector<float> mAngles{
-		0.f,
-		135.f / 128.f,
-		16.f / 15.f,
-		10.f / 9.f,
-		9.f / 8.f,
-		6.f / 5.f,
-		5.f / 4.f,
-		4.f / 3.f,
-		27.f / 20.f,
-		45.f / 32.f,
-		64.f / 45.f,
-		3.f / 2.f,
-		8.f / 5.f,
-		5.f / 3.f,
-		27.f / 16.f,
-		16.f / 9.f,
-		9.f / 5.f,
-		15.f / 8.f
+		0.0000f, 0.0768f, 0.0931f, 0.1520f, 0.1699f, 0.2630f,
+		0.3219f, 0.4150f, 0.4330f, 0.4919f, 0.5081f, 0.5850f,
+		0.6781f, 0.7370f, 0.7549f, 0.8301f, 0.8480f, 0.9069f
 	};
 	std::vector<float> mAnglesSpiral;
+	std::vector<float> mMutedAngles;
 
 	bool mIsDark = true;
 	bool mCircleMode = true;
@@ -1634,6 +2426,15 @@ struct TuningCircleBg : Widget {
 	bool mHasModule = false;
 
 	TuningCircleBg() = default;
+
+	bool isAngleMuted(float a) const {
+		constexpr float TOL = 3.5f / 1200.f;
+		for (float m : mMutedAngles) {
+			float d = std::fabs(a - m);
+			if (d <= TOL || std::fabs(d - 1.f) <= TOL) return true;
+		}
+		return false;
+	}
 
 	void draw(const DrawArgs& args) override {
 		if (mCircleMode) {
@@ -1651,17 +2452,17 @@ struct TuningCircleBg : Widget {
 		}
 
 		nvgFontFaceId(args.vg, font->handle);
-		nvgFontSize(args.vg, 10.5f);
-		nvgTextLetterSpacing(args.vg, 0.5f);
+		nvgFontSize(args.vg, 9.6f);
+		nvgTextLetterSpacing(args.vg, 0.4f);
 
 		NVGcolor hudColor = mIsDark
-			? nvgRGBA(205, 170, 255, 175)
-			: nvgRGBA(190, 210, 235, 185);
+			? nvgRGBA(205, 170, 255, 180)
+			: nvgRGBA(190, 210, 235, 190);
 		nvgFillColor(args.vg, hudColor);
 
-		const float padX = mm2px(2.8f);
-		const float padTop = mm2px(5.0f);
-		const float padBot = box.size.y - mm2px(2.5f);
+		const float padX = mm2px(2.6f);
+		const float padTop = mm2px(4.8f);
+		const float padBot = box.size.y - mm2px(2.4f);
 
 		// Top-left: Pitch / Freq space indicator
 		nvgTextAlign(args.vg, NVG_ALIGN_LEFT | NVG_ALIGN_BASELINE);
@@ -1670,10 +2471,19 @@ struct TuningCircleBg : Widget {
 		// Bottom-left: 1 OCT / 3 OCT mode indicator
 		nvgText(args.vg, padX, padBot, mCircleMode ? "1 OCT" : "3 OCT", nullptr);
 
-		// Bottom-right: visible scale steps count
+		// Bottom-right: visible (and unmuted) scale steps count
 		size_t noteCount = mCircleMode ? mAngles.size() : mAnglesSpiral.size();
 		char countBuf[24];
-		std::snprintf(countBuf, sizeof(countBuf), "%u", static_cast<unsigned>(noteCount));
+		if (mCircleMode && !mMutedAngles.empty()) {
+			size_t activeCnt = 0;
+			for (float a : mAngles) {
+				if (!isAngleMuted(a)) activeCnt++;
+			}
+			std::snprintf(countBuf, sizeof(countBuf), "%u/%u", static_cast<unsigned>(activeCnt), static_cast<unsigned>(noteCount));
+		}
+		else {
+			std::snprintf(countBuf, sizeof(countBuf), "%u", static_cast<unsigned>(noteCount));
+		}
 		nvgTextAlign(args.vg, NVG_ALIGN_RIGHT | NVG_ALIGN_BASELINE);
 		nvgText(args.vg, box.size.x - padX, padBot, countBuf, nullptr);
 	}
@@ -1714,12 +2524,13 @@ struct TuningCircleBg : Widget {
 		nvgStrokeWidth(args.vg, 0.9f);
 		nvgStroke(args.vg);
 
-		// Scale spokes in outer ring (rMiddle -> rOuter)
+		// Scale spokes in outer ring (rMiddle -> rOuter); click-masked notes dim softly with coral indicator
 		const float spokeR0 = rMiddle + mm2px(0.55f);
 		const float spokeR1 = rOuter - mm2px(0.25f);
 		const bool drawGlow = mAngles.size() <= 160;
 
 		for (float normalizedAngle : mAngles) {
+			const bool muted = isAngleMuted(normalizedAngle);
 			float angleRad = (mFreqSpace
 				? (std::exp2(normalizedAngle) - 1.f - 0.25f)
 				: (normalizedAngle - 0.25f)) * 2.0f * M_PI;
@@ -1732,6 +2543,22 @@ struct TuningCircleBg : Widget {
 			float y2 = centerY + spokeR1 * sa;
 
 			NVGcolor c = tuningHsvToRgb(tuningFractionalPart(normalizedAngle), 1.f, 1.f);
+			if (muted) {
+				nvgBeginPath(args.vg);
+				nvgMoveTo(args.vg, x1, y1);
+				nvgLineTo(args.vg, x2, y2);
+				nvgStrokeColor(args.vg, nvgRGBA(160, 120, 180, 42));
+				nvgStrokeWidth(args.vg, 1.05f);
+				nvgStroke(args.vg);
+
+				// Small coral ring on outer tip indicating muted scale degree
+				nvgBeginPath(args.vg);
+				nvgCircle(args.vg, x2, y2, mm2px(0.70f));
+				nvgStrokeColor(args.vg, nvgRGBA(255, 95, 130, 195));
+				nvgStrokeWidth(args.vg, 0.9f);
+				nvgStroke(args.vg);
+				continue;
+			}
 
 			if (drawGlow) {
 				NVGcolor glow = c;
@@ -1846,8 +2673,12 @@ struct TuningCircleBg : Widget {
 
 struct TuningCircleUsed : Widget {
 
-	std::array<float, PORT_MAX_CHANNELS> mAnglesUsed{{ 0.f, 3.f / 2.f, 5.f / 4.f, 15.f / 8.f }};
+	// Preview default: exact 5-Limit Major-7th chord (1/1, 5/4, 3/2, 15/8)
+	std::array<float, PORT_MAX_CHANNELS> mAnglesUsed{{ 0.0000f, 0.3219f, 0.5850f, 0.9069f }};
 	int mAnglesUsedCount = 4;
+	std::vector<XLimitJIAutotuner::WebEdge> mWebEdges{
+		{0, 1, 5}, {0, 2, 3}, {0, 3, 5}, {1, 2, 5}, {1, 3, 3}, {2, 3, 5}
+	};
 
 	bool mIsDark = true;
 	bool mCircleMode = true;
@@ -1871,6 +2702,43 @@ struct TuningCircleUsed : Widget {
 		const float r0 = mm2px(TuningCircleBg::RADIUS_INNER_MM + 0.5f);
 		const float r1 = mm2px(TuningCircleBg::RADIUS_MIDDLE_MM - 0.65f);
 
+		std::array<float, PORT_MAX_CHANNELS> tipX{};
+		std::array<float, PORT_MAX_CHANNELS> tipY{};
+
+		for (int i = 0; i < mAnglesUsedCount; i++) {
+			float normalizedAngle = tuningFractionalPart(mAnglesUsed[i]);
+			float angleRad = (mFreqSpace
+				? (std::exp2(normalizedAngle) - 1.f - 0.25f)
+				: (normalizedAngle - 0.25f)) * 2.0f * M_PI;
+			tipX[i] = centerX + r1 * std::cos(angleRad);
+			tipY[i] = centerY + r1 * std::sin(angleRad);
+		}
+
+		// Prime-Color Polyphonic Chord Web connecting active voices (cyan=2/3, gold=5, magenta=7+)
+		if (mAnglesUsedCount >= 2 && !mWebEdges.empty()) {
+			for (const auto& edge : mWebEdges) {
+				if (edge.a >= mAnglesUsedCount || edge.b >= mAnglesUsedCount) continue;
+				NVGcolor ec = (edge.maxPrime <= 3)
+					? nvgRGBA(95, 225, 255, 130)
+					: ((edge.maxPrime == 5) ? nvgRGBA(255, 206, 90, 135) : nvgRGBA(235, 105, 255, 145));
+				NVGcolor eg = ec;
+				eg.a = 0.16f;
+				nvgBeginPath(args.vg);
+				nvgMoveTo(args.vg, tipX[edge.a], tipY[edge.a]);
+				nvgLineTo(args.vg, tipX[edge.b], tipY[edge.b]);
+				nvgStrokeColor(args.vg, eg);
+				nvgStrokeWidth(args.vg, 3.6f);
+				nvgStroke(args.vg);
+
+				nvgBeginPath(args.vg);
+				nvgMoveTo(args.vg, tipX[edge.a], tipY[edge.a]);
+				nvgLineTo(args.vg, tipX[edge.b], tipY[edge.b]);
+				nvgStrokeColor(args.vg, ec);
+				nvgStrokeWidth(args.vg, 1.05f);
+				nvgStroke(args.vg);
+			}
+		}
+
 		for (int i = 0; i < mAnglesUsedCount; i++) {
 			float normalizedAngle = tuningFractionalPart(mAnglesUsed[i]);
 			float angleRad = (mFreqSpace
@@ -1881,8 +2749,8 @@ struct TuningCircleUsed : Widget {
 			float sa = std::sin(angleRad);
 			float x1 = centerX + r0 * ca;
 			float y1 = centerY + r0 * sa;
-			float x2 = centerX + r1 * ca;
-			float y2 = centerY + r1 * sa;
+			float x2 = tipX[i];
+			float y2 = tipY[i];
 
 			NVGcolor c = tuningHsvToRgb(normalizedAngle, 0.9999f, 0.9999f);
 			NVGcolor glow = c;
@@ -1980,6 +2848,53 @@ struct TuningCircleUsed : Widget {
 	}
 };
 
+// Lightweight live HUD overlay for Tuning Circle: exact Ratio strip, Live Tenney HD & Comma Drift
+// Drawn on layer 1 so fast HD/Drift updates NEVER dirty the TuningCircle background framebuffer!
+struct TuningCircleHudOverlay : Widget {
+	bool mIsDark = true;
+	float mLiveHd = 3.9f;
+	float mLiveDriftCents = 0.f;
+	std::string mRatioLine = "1/1 5/4 3/2 15/8";
+
+	void drawLayer(const DrawArgs& args, int layer) override {
+		if (layer != 1) {
+			Widget::drawLayer(args, layer);
+			return;
+		}
+		std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+		if (!font) return;
+
+		nvgFontFaceId(args.vg, font->handle);
+		const float padX = mm2px(2.6f);
+		const float padTop = mm2px(4.8f);
+		const float padBot = box.size.y - mm2px(2.4f);
+
+		// Top-center/left-next: Live Tenney HD + Adaptive Comma Drift readout (stays well clear of top-right space button!)
+		char topBuf[40];
+		if (std::fabs(mLiveDriftCents) >= 0.25f) {
+			std::snprintf(topBuf, sizeof(topBuf), "HD:%.1f  %+.1fc", mLiveHd, mLiveDriftCents);
+			nvgFillColor(args.vg, nvgRGBA(255, 206, 95, 228));
+		}
+		else {
+			std::snprintf(topBuf, sizeof(topBuf), "HD:%.1f", mLiveHd);
+			nvgFillColor(args.vg, mIsDark ? nvgRGBA(135, 232, 255, 215) : nvgRGBA(160, 225, 255, 225));
+		}
+		nvgFontSize(args.vg, 8.6f);
+		nvgTextLetterSpacing(args.vg, 0.2f);
+		nvgTextAlign(args.vg, NVG_ALIGN_CENTER | NVG_ALIGN_BASELINE);
+		nvgText(args.vg, box.size.x * 0.5f, padTop, topBuf, nullptr);
+
+		// Bottom-center: exact live ratios of active chord voices (stays clear of 1 OCT & note count!)
+		if (!mRatioLine.empty()) {
+			nvgFontSize(args.vg, mRatioLine.size() > 16 ? 7.6f : 8.4f);
+			nvgTextAlign(args.vg, NVG_ALIGN_CENTER | NVG_ALIGN_BASELINE);
+			nvgFillColor(args.vg, mIsDark ? nvgRGBA(235, 218, 255, 225) : nvgRGBA(220, 238, 255, 230));
+			nvgText(args.vg, box.size.x * 0.5f, padBot, mRatioLine.c_str(), nullptr);
+		}
+		(void)padX;
+	}
+};
+
 struct TuningCircle : Widget {
 
 	XLimitJIAutotuner* mModule = nullptr;
@@ -1993,11 +2908,16 @@ struct TuningCircle : Widget {
 	LightFramebufferWidget* mUsedFb = nullptr;
 	TuningCircleUsed* mUsedWidget = nullptr;
 
+	TuningCircleHudOverlay* mHudOverlay = nullptr;
+	ui::Tooltip* mHoverTip = nullptr;
+
 	bool mInitialized = false;
 	bool mLastDark = true;
 	bool mLastCircleMode = true;
 	bool mLastFreqSpace = false;
 	uint64_t mLastScaleVersion = 0;
+	uint64_t mLastMaskVersion = 0;
+	uint64_t mLastHudVersion = 0;
 	std::array<float, PORT_MAX_CHANNELS> mLastUsedAngles{};
 	int mLastUsedCount = -1;
 
@@ -2016,6 +2936,107 @@ struct TuningCircle : Widget {
 		mUsedWidget = new TuningCircleUsed;
 		mUsedFb->addChild(mUsedWidget);
 		addChild(mUsedFb);
+
+		mHudOverlay = new TuningCircleHudOverlay;
+		addChild(mHudOverlay);
+	}
+
+	~TuningCircle() override {
+		clearTooltip();
+	}
+
+	void clearTooltip() {
+		if (mHoverTip && APP && APP->scene) {
+			APP->scene->removeChild(mHoverTip);
+			delete mHoverTip;
+		}
+		mHoverTip = nullptr;
+	}
+
+	void setTooltipText(const std::string& t) {
+		if (!settings::tooltips || t.empty() || !APP || !APP->scene) {
+			clearTooltip();
+			return;
+		}
+		if (!mHoverTip) {
+			mHoverTip = new ui::Tooltip;
+			APP->scene->addChild(mHoverTip);
+		}
+		mHoverTip->text = t;
+	}
+
+	bool findNearestSpokeAt(Vec pos, float& outAngle) const {
+		if (!mBgWidget || !mBgWidget->mCircleMode || mBgWidget->mAngles.empty()) return false;
+		const float cx = box.size.x * 0.5f;
+		const float cy = box.size.y * 0.5f;
+		const float dx = pos.x - cx;
+		const float dy = pos.y - cy;
+		const float distMm = std::sqrt(dx * dx + dy * dy) / mm2px(1.f);
+		if (distMm < 15.0f || distMm > 31.8f) return false;
+
+		float clickNorm = (std::atan2(dy, dx) / (2.f * static_cast<float>(M_PI))) + 0.25f;
+		clickNorm -= std::floor(clickNorm);
+		if (mBgWidget->mFreqSpace) {
+			clickNorm = std::log2(1.f + clickNorm);
+		}
+
+		float bestA = -1.f;
+		float bestD = 0.035f; // ~42 cents hit tolerance
+		for (float a : mBgWidget->mAngles) {
+			float d = std::fabs(a - clickNorm);
+			d = std::min(d, 1.f - d);
+			if (d < bestD) {
+				bestD = d;
+				bestA = a;
+			}
+		}
+		if (bestA >= 0.f) {
+			outAngle = bestA;
+			return true;
+		}
+		return false;
+	}
+
+	void onHover(const event::Hover& e) override {
+		float spokeA = 0.f;
+		if (mModule && findNearestSpokeAt(e.pos, spokeA)) {
+			const bool muted = mBgWidget->isAngleMuted(spokeA);
+			setTooltipText(string::f("Scale Step: +%.1f cents (%s)\nLeft-click: %s | Right-click: clear all mutes",
+				spokeA * 1200.f, muted ? "MUTED" : "Active", muted ? "enable note" : "mute note"));
+		}
+		else {
+			clearTooltip();
+		}
+		Widget::onHover(e);
+	}
+
+	void onLeave(const event::Leave& e) override {
+		clearTooltip();
+		Widget::onLeave(e);
+	}
+
+	void onButton(const event::Button& e) override {
+		if (mModule && e.action == GLFW_PRESS) {
+			if (e.button == GLFW_MOUSE_BUTTON_LEFT && (e.mods & RACK_MOD_MASK) == 0) {
+				float spokeA = 0.f;
+				if (findNearestSpokeAt(e.pos, spokeA)) {
+					mModule->toggleMutedAngle(spokeA);
+					e.consume(this);
+					return;
+				}
+			}
+			else if (e.button == GLFW_MOUSE_BUTTON_RIGHT) {
+				const float cx = box.size.x * 0.5f;
+				const float cy = box.size.y * 0.5f;
+				const float distMm = std::sqrt((e.pos.x - cx) * (e.pos.x - cx) + (e.pos.y - cy) * (e.pos.y - cy)) / mm2px(1.f);
+				if (distMm >= 14.5f && distMm <= 31.8f && !mBgWidget->mMutedAngles.empty()) {
+					mModule->clearMutedAngles();
+					e.consume(this);
+					return;
+				}
+			}
+		}
+		Widget::onButton(e);
 	}
 
 	void onResize(const ResizeEvent& e) override {
@@ -2026,6 +3047,7 @@ struct TuningCircle : Widget {
 		mBgWidget->box.size = box.size;
 		mUsedFb->box.size = box.size;
 		mUsedWidget->box.size = box.size;
+		mHudOverlay->box.size = box.size;
 		mBezelFb->setDirty();
 		mBgFb->setDirty();
 		mUsedFb->setDirty();
@@ -2047,6 +3069,7 @@ struct TuningCircle : Widget {
 		bool circleMode = mModule ? (mModule->getCircleMode() == 0.f) : true;
 		bool freqSpace = mModule ? (mModule->getTuningSpace() == 1.f) : false;
 		uint64_t scaleVersion = mModule ? mModule->getScaleVersion() : 0;
+		uint64_t maskVersion = mModule ? mModule->mMaskVersion.load(std::memory_order_acquire) : 0;
 
 		bool themeChanged = !mInitialized || (isDark != mLastDark);
 		if (themeChanged) {
@@ -2058,22 +3081,37 @@ struct TuningCircle : Widget {
 			|| circleMode != mLastCircleMode
 			|| freqSpace != mLastFreqSpace;
 
-		bool bgDirty = modeChanged || (scaleVersion != mLastScaleVersion);
+		bool bgDirty = modeChanged || (scaleVersion != mLastScaleVersion) || (maskVersion != mLastMaskVersion);
 		if (bgDirty) {
 			if (mModule) {
 				mModule->copyScaleAngles(mBgWidget->mAngles, mBgWidget->mAnglesSpiral);
+				mModule->copyMutedAngles(mBgWidget->mMutedAngles);
 			}
 			mBgWidget->mIsDark = isDark;
 			mBgWidget->mCircleMode = circleMode;
 			mBgWidget->mFreqSpace = freqSpace;
 			mBgFb->setDirty();
 			mLastScaleVersion = scaleVersion;
+			mLastMaskVersion = maskVersion;
 		}
 
+		mHudOverlay->mIsDark = isDark;
 		if (mModule) {
+			mHudOverlay->mLiveHd = mModule->mUiLiveHd.load(std::memory_order_relaxed);
+			mHudOverlay->mLiveDriftCents = mModule->mUiLiveDriftCents.load(std::memory_order_relaxed);
+			const uint64_t hudVer = mModule->mUiHudVersion.load(std::memory_order_acquire);
+			bool webChanged = false;
+			if (!mInitialized || hudVer != mLastHudVersion) {
+				std::lock_guard<std::mutex> lock(mModule->mDisplayMutex);
+				mHudOverlay->mRatioLine = mModule->mUiRatioLine;
+				mUsedWidget->mWebEdges = mModule->mUiWebEdges;
+				mLastHudVersion = hudVer;
+				webChanged = true;
+			}
+
 			std::array<float, PORT_MAX_CHANNELS> currentUsed{};
 			int usedCount = mModule->copyUsedAngles(currentUsed);
-			bool usedDirty = modeChanged || (usedCount != mLastUsedCount);
+			bool usedDirty = modeChanged || webChanged || (usedCount != mLastUsedCount);
 			if (!usedDirty) {
 				for (int i = 0; i < usedCount; i++) {
 					if (currentUsed[i] != mLastUsedAngles[i]) {
@@ -2718,7 +3756,169 @@ struct OledCircleToggleButton : ParamWidget {
 };
 
 
+struct AutotunerPresetDropdown : ParamWidget {
+	AutotunerPresetDropdown() {
+		box.size = mm2px(Vec(54.0f, 6.0f));
+	}
+
+	void draw(const DrawArgs& args) override {
+		auto* mod = static_cast<XLimitJIAutotuner*>(module);
+		bool isDark = XLimitJIAutotuner::resolveDarkTheme(mod);
+		OledPillHelper::drawSlot(args.vg, 0.f, 0.f, box.size.x, box.size.y, isDark);
+		ParamWidget::draw(args);
+	}
+
+	void drawLayer(const DrawArgs& args, int layer) override {
+		if (layer == 1) {
+			std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+			if (font) {
+				auto* mod = static_cast<XLimitJIAutotuner*>(module);
+				bool isDark = XLimitJIAutotuner::resolveDarkTheme(mod);
+				int val = 0;
+				if (mod) {
+					val = clamp(static_cast<int>(std::round(mod->params[XLimitJIAutotuner::PRESET_PARAM].getValue())),
+						0, vsworld::NUM_AUTOTUNER_PRESETS);
+				}
+				const char* lbl = (val < vsworld::NUM_AUTOTUNER_PRESETS)
+					? vsworld::getAutotunerPresets()[val].shortName
+					: "CUSTOM";
+				const NVGcolor col = (val == vsworld::NUM_AUTOTUNER_PRESETS)
+					? nvgRGBA(255, 206, 95, 245)
+					: (isDark ? nvgRGBA(242, 230, 255, 248) : nvgRGBA(232, 242, 255, 248));
+				const float caretMargin = mm2px(3.2f);
+				const float textCx = (box.size.x - caretMargin) * 0.5f + mm2px(0.4f);
+				const float cy = box.size.y * 0.5f;
+				OledPillHelper::drawCenteredText(args.vg, font->handle, textCx, cy, lbl, 9.2f, col);
+
+				const float ax = box.size.x - mm2px(2.0f);
+				const float aw = mm2px(0.95f);
+				const float ah = mm2px(0.62f);
+				nvgBeginPath(args.vg);
+				nvgMoveTo(args.vg, ax - aw, cy - ah * 0.6f);
+				nvgLineTo(args.vg, ax + aw, cy - ah * 0.6f);
+				nvgLineTo(args.vg, ax, cy + ah);
+				nvgClosePath(args.vg);
+				nvgFillColor(args.vg, col);
+				nvgFill(args.vg);
+			}
+		}
+		ParamWidget::drawLayer(args, layer);
+	}
+
+	void onButton(const ButtonEvent& e) override {
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && (e.mods & RACK_MOD_MASK) == 0) {
+			auto* mod = static_cast<XLimitJIAutotuner*>(module);
+			if (mod) {
+				ui::Menu* menu = createMenu();
+				menu->addChild(createMenuLabel("Quick X-Limit Tuning Preset"));
+				const auto& presets = vsworld::getAutotunerPresets();
+				int cur = clamp(static_cast<int>(std::round(mod->params[XLimitJIAutotuner::PRESET_PARAM].getValue())),
+					0, vsworld::NUM_AUTOTUNER_PRESETS);
+				for (int i = 0; i < vsworld::NUM_AUTOTUNER_PRESETS; i++) {
+					menu->addChild(createCheckMenuItem(presets[i].fullName, "",
+						[=]() { return cur == i; },
+						[=]() { mod->mPendingPresetLoad.store(i, std::memory_order_release); }
+					));
+				}
+			}
+			e.consume(this);
+			return;
+		}
+		ParamWidget::onButton(e);
+	}
+};
+
+struct AutotunerTransposeDropdown : ParamWidget {
+	AutotunerTransposeDropdown() {
+		box.size = mm2px(Vec(34.0f, 6.0f));
+	}
+
+	void draw(const DrawArgs& args) override {
+		auto* mod = static_cast<XLimitJIAutotuner*>(module);
+		bool isDark = XLimitJIAutotuner::resolveDarkTheme(mod);
+		OledPillHelper::drawSlot(args.vg, 0.f, 0.f, box.size.x, box.size.y, isDark);
+		ParamWidget::draw(args);
+	}
+
+	void drawLayer(const DrawArgs& args, int layer) override {
+		if (layer == 1) {
+			std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+			if (font) {
+				auto* mod = static_cast<XLimitJIAutotuner*>(module);
+				bool isDark = XLimitJIAutotuner::resolveDarkTheme(mod);
+				int val = 0;
+				if (mod) {
+					val = clamp(static_cast<int>(std::round(mod->params[XLimitJIAutotuner::TRANSPOSE_PARAM].getValue())),
+						0, vsworld::NUM_AUTOTUNER_TRANSPOSE - 1);
+				}
+				const char* lbl = vsworld::getAutotunerTransposeOpts()[val].shortName;
+				const NVGcolor col = (val != 0)
+					? nvgRGBA(125, 228, 255, 248)
+					: (isDark ? nvgRGBA(242, 230, 255, 245) : nvgRGBA(232, 242, 255, 245));
+				const float caretMargin = mm2px(3.0f);
+				const float textCx = (box.size.x - caretMargin) * 0.5f + mm2px(0.3f);
+				const float cy = box.size.y * 0.5f;
+				OledPillHelper::drawCenteredText(args.vg, font->handle, textCx, cy, lbl, 8.8f, col);
+
+				const float ax = box.size.x - mm2px(1.8f);
+				const float aw = mm2px(0.90f);
+				const float ah = mm2px(0.58f);
+				nvgBeginPath(args.vg);
+				nvgMoveTo(args.vg, ax - aw, cy - ah * 0.6f);
+				nvgLineTo(args.vg, ax + aw, cy - ah * 0.6f);
+				nvgLineTo(args.vg, ax, cy + ah);
+				nvgClosePath(args.vg);
+				nvgFillColor(args.vg, col);
+				nvgFill(args.vg);
+			}
+		}
+		ParamWidget::drawLayer(args, layer);
+	}
+
+	void onButton(const ButtonEvent& e) override {
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && (e.mods & RACK_MOD_MASK) == 0) {
+			engine::ParamQuantity* pq = getParamQuantity();
+			if (pq) {
+				ui::Menu* menu = createMenu();
+				menu->addChild(createMenuLabel("Microtonal Harmonic & Comma Transpose"));
+				const auto& opts = vsworld::getAutotunerTransposeOpts();
+				int cur = clamp(static_cast<int>(std::round(pq->getValue())), 0, vsworld::NUM_AUTOTUNER_TRANSPOSE - 1);
+				for (int i = 0; i < vsworld::NUM_AUTOTUNER_TRANSPOSE; i++) {
+					menu->addChild(createCheckMenuItem(opts[i].menuName, "",
+						[=]() { return cur == i; },
+						[=]() { pq->setValue(static_cast<float>(i)); }
+					));
+				}
+			}
+			e.consume(this);
+			return;
+		}
+		ParamWidget::onButton(e);
+	}
+};
+
+template <typename TLight>
+struct TuningSlotButton : VCVLightButton<TLight> {
+	int slotIndex = 0;
+
+	void onButton(const event::Button& e) override {
+		if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && (e.mods & GLFW_MOD_SHIFT) != 0) {
+			auto* mod = dynamic_cast<XLimitJIAutotuner*>(this->module);
+			if (mod) {
+				// Shift+Click explicitly overwrites/stores current tuning into this slot
+				mod->mPendingTuningCmd.store(slotIndex + 3, std::memory_order_release);
+				e.consume(this);
+				return;
+			}
+		}
+		VCVLightButton<TLight>::onButton(e);
+	}
+};
+
+
 struct XLimitJIAutotunerWidget : ModuleWidget {
+	using Slider = vsworld::VsSlider<XLimitJIAutotuner>;
+
 	XLimitJIAutotunerWidget(XLimitJIAutotuner* module) {
 		setModule(module);
 		setPanel(new AutotunerPanel(module));
@@ -2733,6 +3933,7 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		addThemedScrew(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH));
 		addThemedScrew(Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH));
 
+		// === Columns 1 & 2 (x = 4.6..168.2 mm): Original 34 HP Monzo Table + Interactive Tuning Circle ===
 		RowReadoutsDisplay* rowReadouts = createWidget<RowReadoutsDisplay>(mm2px(Vec(31.5f, 21.5f)));
 		rowReadouts->setModule(module);
 		addChild(rowReadouts);
@@ -2750,26 +3951,12 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 			addChild(createLightCentered<MediumLight<RedLight>>(mm2px(Vec(89.2f, y)), module, XLimitJIAutotuner::BOUNDS0_LIGHT + i));
 		}
 
-		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(11.8f, 111.5f)), module, XLimitJIAutotuner::VIN_INPUT));
-		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(26.0f, 111.5f)), module, XLimitJIAutotuner::GATE_INPUT));
-		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(40.2f, 111.5f)), module, XLimitJIAutotuner::ROOT_INPUT));
-
-		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(125.0f, 111.5f)), module, XLimitJIAutotuner::VOUT_OUTPUT));
-
 		addChild(createLightCentered<MediumLight<RedLight>>(mm2px(Vec(89.2f, 14.35f)), module, XLimitJIAutotuner::MONZO_LIGHT));
 
 		TuningCircle* myWidget = createWidget<TuningCircle>(mm2px(Vec(96.2f, 21.5f)));
 		myWidget->setSize(mm2px(Vec(72.0f, 72.0f)));
 		myWidget->setModule(module);
 		addChild(myWidget);
-
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(54.2f, 117.2f)), module, XLimitJIAutotuner::REMAP_PARAM, XLimitJIAutotuner::REMAP_LIGHT));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(63.7f, 117.2f)), module, XLimitJIAutotuner::REMAPKEYS_PARAM));
-
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(54.2f, 104.5f)), module, XLimitJIAutotuner::GUESS_PARAM, XLimitJIAutotuner::GUESS_LIGHT));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(63.7f, 104.5f)), module, XLimitJIAutotuner::GUESSBOUND_PARAM));
-		addParam(createParamCentered<ChordModeDropdown>(mm2px(Vec(86.2f + 26.0f * 0.5f, 104.5f)), module, XLimitJIAutotuner::EUCLID_PARAM));
-		addParam(createParamCentered<TenneyMetricDropdown>(mm2px(Vec(86.2f + 26.0f * 0.5f, 117.2f)), module, XLimitJIAutotuner::TENNEY_METRIC_PARAM));
 
 		auto* spaceBtn = createParamCentered<OledCircleToggleButton>(mm2px(Vec(163.8f, 25.9f)), module, XLimitJIAutotuner::SPACE_PARAM);
 		spaceBtn->configure(2.15f);
@@ -2780,12 +3967,145 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		imageBtn->configure(2.90f);
 		imageBtn->box.pos = mm2px(Vec(132.2f, 57.5f)).minus(imageBtn->box.size.div(2));
 		addParam(imageBtn);
+
+		// === Column 3 (x = 171.5..300.2 mm): 60 HP Flagship Adaptive Intonation & Performance Deck ===
+		// Row 1 (cy = 25.5 mm): Preset Dropdown, Transpose Dropdown, Hold Latch, Rst Drift, Clr Mask
+		addParam(createParamCentered<AutotunerPresetDropdown>(mm2px(Vec(199.5f, 25.5f)), module, XLimitJIAutotuner::PRESET_PARAM));
+		addParam(createParamCentered<AutotunerTransposeDropdown>(mm2px(Vec(247.5f, 25.5f)), module, XLimitJIAutotuner::TRANSPOSE_PARAM));
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<BlueLight>>>(
+			mm2px(Vec(273.8f, 25.5f)), module, XLimitJIAutotuner::HOLD_PARAM, XLimitJIAutotuner::HOLD_LIGHT));
+		addParam(createParamCentered<TL1105>(mm2px(Vec(285.0f, 25.5f)), module, XLimitJIAutotuner::RESET_DRIFT_PARAM));
+		addParam(createParamCentered<TL1105>(mm2px(Vec(295.4f, 25.5f)), module, XLimitJIAutotuner::CLEAR_MASK_PARAM));
+
+		// Row 2 (cy = 50.0 mm): 6 Color-Coded Vertical Cosmic Faders in 2 Symmetric 3+3 Banks
+		// Bank 1 (ADAPTIVE JI): Pull, Memory, Gravity
+		auto* sPul = createParamCentered<Slider>(mm2px(Vec(184.0f, 50.0f)), module, XLimitJIAutotuner::PULL_PARAM);
+		sPul->configure(Vec(7.6f, 22.2f), nvgRGB(105, 220, 255), nvgRGB(30, 155, 225), 1.0f, 5);
+		addParam(sPul);
+
+		auto* sMem = createParamCentered<Slider>(mm2px(Vec(203.6f, 50.0f)), module, XLimitJIAutotuner::MEMORY_PARAM);
+		sMem->configure(Vec(7.6f, 22.2f), nvgRGB(190, 115, 255), nvgRGB(145, 70, 235), 0.0f, 5);
+		addParam(sMem);
+
+		auto* sGrv = createParamCentered<Slider>(mm2px(Vec(223.2f, 50.0f)), module, XLimitJIAutotuner::GRAVITY_PARAM);
+		sGrv->configure(Vec(7.6f, 22.2f), nvgRGB(255, 204, 78), nvgRGB(235, 165, 30), 0.5f, 5);
+		addParam(sGrv);
+
+		// Bank 2 (EXPRESSION): Retune, Vibrato, Limit
+		auto* sRtn = createParamCentered<Slider>(mm2px(Vec(248.5f, 50.0f)), module, XLimitJIAutotuner::RETUNE_PARAM);
+		sRtn->configure(Vec(7.6f, 22.2f), nvgRGB(105, 250, 185), nvgRGB(40, 190, 135), 0.0f, 5);
+		addParam(sRtn);
+
+		auto* sVib = createParamCentered<Slider>(mm2px(Vec(268.1f, 50.0f)), module, XLimitJIAutotuner::VIBRATO_PARAM);
+		sVib->configure(Vec(7.6f, 22.2f), nvgRGB(90, 225, 220), nvgRGB(32, 175, 165), 0.0f, 5);
+		addParam(sVib);
+
+		auto* sLim = createParamCentered<Slider>(mm2px(Vec(287.7f, 50.0f)), module, XLimitJIAutotuner::LIMIT_PARAM);
+		sLim->configure(Vec(7.6f, 22.2f), nvgRGB(255, 140, 88), nvgRGB(230, 95, 45), 1.0f, 5);
+		addParam(sLim);
+
+		// Rows 3-4 (cy = 74.2 & 85.8 mm): 6 Bipolar CV Attenuverters paired vertically above 6 CV Jacks
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(184.0f, 74.2f)), module, XLimitJIAutotuner::PULL_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(203.6f, 74.2f)), module, XLimitJIAutotuner::MEMORY_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(223.2f, 74.2f)), module, XLimitJIAutotuner::GRAVITY_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(248.5f, 74.2f)), module, XLimitJIAutotuner::RETUNE_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(268.1f, 74.2f)), module, XLimitJIAutotuner::VIBRATO_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(287.7f, 74.2f)), module, XLimitJIAutotuner::LIMIT_CV_PARAM));
+
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(184.0f, 85.8f)), module, XLimitJIAutotuner::PULL_CV_INPUT));
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(203.6f, 85.8f)), module, XLimitJIAutotuner::MEMORY_CV_INPUT));
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(223.2f, 85.8f)), module, XLimitJIAutotuner::GRAVITY_CV_INPUT));
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(248.5f, 85.8f)), module, XLimitJIAutotuner::RETUNE_CV_INPUT));
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(268.1f, 85.8f)), module, XLimitJIAutotuner::VIBRATO_CV_INPUT));
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(287.7f, 85.8f)), module, XLimitJIAutotuner::LIMIT_CV_INPUT));
+
+		// === Bottom Row (y = 100.0..122.5 mm) ===
+		// Under Col 1 (4.6..84.0): In Box (V/Oct, Gate, Root) + Guess/Remap controls
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(11.8f, 111.5f)), module, XLimitJIAutotuner::VIN_INPUT));
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(26.0f, 111.5f)), module, XLimitJIAutotuner::GATE_INPUT));
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(40.2f, 111.5f)), module, XLimitJIAutotuner::ROOT_INPUT));
+
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(54.2f, 104.5f)), module, XLimitJIAutotuner::GUESS_PARAM, XLimitJIAutotuner::GUESS_LIGHT));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(63.7f, 104.5f)), module, XLimitJIAutotuner::GUESSBOUND_PARAM));
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<WhiteLight>>>(mm2px(Vec(54.2f, 117.2f)), module, XLimitJIAutotuner::REMAP_PARAM, XLimitJIAutotuner::REMAP_LIGHT));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(63.7f, 117.2f)), module, XLimitJIAutotuner::REMAPKEYS_PARAM));
+
+		// Under Col 2 (85.5..168.2): Chord/Tenney Dropdowns + Tuning A/B Snapshot Bank + A/B Trig
+		addParam(createParamCentered<ChordModeDropdown>(mm2px(Vec(86.2f + 26.0f * 0.5f, 104.5f)), module, XLimitJIAutotuner::EUCLID_PARAM));
+		addParam(createParamCentered<TenneyMetricDropdown>(mm2px(Vec(86.2f + 26.0f * 0.5f, 117.2f)), module, XLimitJIAutotuner::TENNEY_METRIC_PARAM));
+
+		auto* btnA = createLightParamCentered<TuningSlotButton<MediumSimpleLight<YellowLight>>>(
+			mm2px(Vec(128.0f, 111.5f)), module, XLimitJIAutotuner::TUNING_A_PARAM, XLimitJIAutotuner::TUNING_A_LIGHT);
+		btnA->slotIndex = 0;
+		addParam(btnA);
+
+		auto* btnB = createLightParamCentered<TuningSlotButton<MediumSimpleLight<GreenLight>>>(
+			mm2px(Vec(141.5f, 111.5f)), module, XLimitJIAutotuner::TUNING_B_PARAM, XLimitJIAutotuner::TUNING_B_LIGHT);
+		btnB->slotIndex = 1;
+		addParam(btnB);
+
+		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(157.5f, 111.5f)), module, XLimitJIAutotuner::AB_TRIG_INPUT));
+
+		// Under Col 3 (171.5..300.2): 6-Jack Harmonic Out Box (V/Oct, Trig, V-Root, HD, Δ¢, Drift) + V's World Logo
+		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(180.0f, 111.5f)), module, XLimitJIAutotuner::VOUT_OUTPUT));
+		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(194.6f, 111.5f)), module, XLimitJIAutotuner::TRIG_OUTPUT));
+		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(209.2f, 111.5f)), module, XLimitJIAutotuner::VROOT_OUTPUT));
+		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(223.8f, 111.5f)), module, XLimitJIAutotuner::HD_OUTPUT));
+		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(238.4f, 111.5f)), module, XLimitJIAutotuner::ERROR_OUTPUT));
+		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(253.0f, 111.5f)), module, XLimitJIAutotuner::DRIFT_OUTPUT));
 	}
 
 	void appendContextMenu(Menu* menu) override {
 		XLimitJIAutotuner* module = getModule<XLimitJIAutotuner>();
 		if (!module)
 			return;
+
+		menu->addChild(new MenuSeparator);
+		menu->addChild(createSubmenuItem("Tuning A / B & Actions",
+			module->mActiveTuningSlot.load(std::memory_order_relaxed) == 0 ? "Slot A Active" : "Slot B Active",
+			[=](Menu* subMenu) {
+				subMenu->addChild(createMenuItem("Store Current Tuning into Slot A", "", [=]() {
+					module->mPendingTuningCmd.store(3, std::memory_order_release);
+				}));
+				subMenu->addChild(createMenuItem("Store Current Tuning into Slot B", "", [=]() {
+					module->mPendingTuningCmd.store(4, std::memory_order_release);
+				}));
+				subMenu->addChild(new MenuSeparator);
+				subMenu->addChild(createMenuItem("Reset Adaptive Comma Drift (0.0c)", "", [=]() {
+					module->mPendingResetDrift.store(true, std::memory_order_release);
+				}));
+				subMenu->addChild(createMenuItem("Clear Tuning Circle Muted Notes", "", [=]() {
+					module->mPendingClearMask.store(true, std::memory_order_release);
+				}));
+			}
+		));
+
+		menu->addChild(createMenuItem("Export Tuning as Scala (.scl)...", "", [=]() {
+			osdialog_filters* filters = osdialog_filters_parse("Scala Tuning (*.scl):scl");
+			char* pathC = osdialog_file(OSDIALOG_SAVE, nullptr, "VsWorld_XLimit.scl", filters);
+			if (filters) osdialog_filters_free(filters);
+			if (pathC) {
+				std::string path(pathC);
+				std::free(pathC);
+				if (path.size() < 4 || path.substr(path.size() - 4) != ".scl") {
+					path += ".scl";
+				}
+				std::vector<float> angs, sp;
+				module->copyScaleAngles(angs, sp);
+				std::vector<float> muted;
+				module->copyMutedAngles(muted);
+				std::vector<float> filtered;
+				for (float a : angs) {
+					bool m = false;
+					for (float ma : muted) {
+						if (std::fabs(a - ma) <= 3.5f / 1200.f) { m = true; break; }
+					}
+					if (!m) filtered.push_back(a);
+				}
+				const int eqP = std::max(2, vsworld::autotunerIgnoredPrimeForMetric(module->getTenneyMetric()));
+				vsworld::exportTuningToScalaFile(path, "V's World X-Limit JI Autotuner", filtered, eqP);
+			}
+		}));
 
 		menu->addChild(new MenuSeparator);
 		vsworld::appendGlobalPanelThemeMenu(menu);

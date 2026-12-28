@@ -324,10 +324,17 @@ inline float fastTanh(float x) {
 	return x * (945.f + x2 * (105.f + x2)) / (945.f + x2 * (420.f + 15.f * x2));
 }
 
-// Soft-saturating tanh limiter for clean ±5V audio mix output
+// Transparent soft-knee limiter for clean ±5V audio output:
+// 100% linear (0.000% IMD/clipping) up to ±4.6V, smooth C1 tanh knee from ±4.6V to ±5.5V.
 inline float softLimit5V(float x) {
-	constexpr float k = 1.f / 5.5f;
-	return 5.5f * fastTanh(x * k);
+	constexpr float knee = 4.6f;
+	constexpr float span = 0.9f; // asymptotic ceiling = 5.5V
+	const float ax = std::fabs(x);
+	if (ax <= knee) {
+		return x;
+	}
+	const float y = knee + span * fastTanh((ax - knee) * (1.f / span));
+	return (x >= 0.f) ? y : -y;
 }
 
 } // namespace vsworld

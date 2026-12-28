@@ -17,9 +17,12 @@ struct AutotunerExpanderMessage {
 	uint16_t activeMask = 0xFFFFu;
 	int voutChannels = 1;
 	std::array<float, 16> vout{};
+	bool hasVoutD = false;
+	std::array<double, 16> voutD{};
 	bool hasMelody = false;
 	int melodyChannels = 1;
 	std::array<float, 16> melodyVout{};
+	std::array<double, 16> melodyVoutD{};
 	bool melodyGateConnected = false;
 	uint16_t melodyActiveMask = 0xFFFFu;
 	std::array<int, EXPANDER_NUM_GENERATORS> h{{ 2, 3, 5, 7, 11, 13, 17, 19 }};
