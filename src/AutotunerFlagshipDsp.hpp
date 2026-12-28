@@ -30,6 +30,7 @@ struct AutotunerTuningPreset {
 	int s[AUTOTUNER_NUM_GENS];
 	int lb[AUTOTUNER_NUM_GENS];
 	int ub[AUTOTUNER_NUM_GENS];
+	float guessBounds; // Max Guess window in +-cents (EDOs need less than half a step, or Guess skips to a wrong neighbor)
 };
 
 static constexpr int NUM_AUTOTUNER_PRESETS = 10;
@@ -41,70 +42,80 @@ inline const std::array<AutotunerTuningPreset, NUM_AUTOTUNER_PRESETS>& getAutotu
 			{ 2, 3, 5, 7, 11, 13, 17, 19 },
 			{ 1, 1, 1, 1,  1,  1,  1,  1 },
 			{-30, -2, -1, 0, 0, 0, 0, 0 },
-			{ 30,  3,  1, 0, 0, 0, 0, 0 }
+			{ 30,  3,  1, 0, 0, 0, 0, 0 },
+			50.f
 		},
 		{
 			"7-LIM LAT", "7-Limit Lattice (pure 7/4 harmonic sevenths)", 0,
 			{ 2, 3, 5, 7, 11, 13, 17, 19 },
 			{ 1, 1, 1, 1,  1,  1,  1,  1 },
 			{-30, -2, -1, -1, 0, 0, 0, 0 },
-			{ 30,  2,  1,  1, 0, 0, 0, 0 }
+			{ 30,  2,  1,  1, 0, 0, 0, 0 },
+			50.f
 		},
 		{
 			"11-LIM LAT", "11-Limit Lattice (neutral 11/9 thirds & 11/8)", 0,
 			{ 2, 3, 5, 7, 11, 13, 17, 19 },
 			{ 1, 1, 1, 1,  1,  1,  1,  1 },
 			{-30, -2, -1, -1, 0, 0, 0, 0 },
-			{ 30,  2,  1,  1, 1, 0, 0, 0 }
+			{ 30,  2,  1,  1, 1, 0, 0, 0 },
+			50.f
 		},
 		{
 			"13-LIM LAT", "13-Limit Lattice (tridecimal 13/8 & 13/10)", 0,
 			{ 2, 3, 5, 7, 11, 13, 17, 19 },
 			{ 1, 1, 1, 1,  1,  1,  1,  1 },
 			{-30, -1, -1, 0, 0, 0, 0, 0 },
-			{ 30,  2,  1, 1, 1, 1, 0, 0 }
+			{ 30,  2,  1, 1, 1, 1, 0, 0 },
+			50.f
 		},
 		{
 			"19-LIM LAT", "19-Limit Lattice (full 8-prime X-Limit)", 0,
 			{ 2, 3, 5, 7, 11, 13, 17, 19 },
 			{ 1, 1, 1, 1,  1,  1,  1,  1 },
 			{-30, -1, -1, 0, 0, 0, 0, 0 },
-			{ 30,  2,  1, 1, 1, 1, 1, 1 }
+			{ 30,  2,  1, 1, 1, 1, 1, 1 },
+			50.f
 		},
 		{
 			"PYTHAGOREAN", "Pythagorean Major (pure 3/2 fifths)", 0,
 			{ 2, 3, 5, 7, 11, 13, 17, 19 },
 			{ 1, 1, 1, 1,  1,  1,  1,  1 },
 			{-30, -1, 0, 0, 0, 0, 0, 0 },
-			{ 30,  5, 0, 0, 0, 0, 0, 0 }
+			{ 30,  5, 0, 0, 0, 0, 0, 0 },
+			50.f
 		},
 		{
 			"BOHLEN-P 3:1", "Bohlen-Pierce (3:1 Tritave non-octave)", 2,
 			{ 2, 3, 5, 7, 11, 13, 17, 19 },
 			{ 1, 1, 1, 1,  1,  1,  1,  1 },
 			{  0, -15, -2, -1, 0, 0, 0, 0 },
-			{  0,  15,  2,  1, 0, 0, 0, 0 }
+			{  0,  15,  2,  1, 0, 0, 0, 0 },
+			50.f
 		},
 		{
 			"SEPT BLUES", "Septimal Blues (sweet 5/4 + 7/4 otonal)", 0,
 			{ 2, 3, 5, 7, 11, 13, 17, 19 },
 			{ 1, 1, 1, 1,  1,  1,  1,  1 },
 			{-30, -1, 0, 0, 0, 0, 0, 0 },
-			{ 30,  2, 1, 1, 0, 0, 0, 0 }
+			{ 30,  2, 1, 1, 0, 0, 0, 0 },
+			50.f
 		},
 		{
 			"31-EDO", "31-EDO Rational Approximation (meantone)", 0,
 			{ 2, 995, 5, 7, 11, 13, 17, 19 },
 			{ 1, 973, 1, 1,  1,  1,  1,  1 },
 			{-30, -15, 0, 0, 0, 0, 0, 0 },
-			{ 30,  15, 0, 0, 0, 0, 0, 0 }
+			{ 30,  15, 0, 0, 0, 0, 0, 0 },
+			19.f
 		},
 		{
 			"HARM 1..16", "Overtone Series (1..16 pure harmonics)", 0,
 			{ 2, 3, 5, 7, 11, 13, 17, 19 },
 			{ 1, 1, 1, 1,  1,  1,  1,  1 },
 			{-10, 0, 0, 0, 0, 0, 0, 0 },
-			{ 10, 2, 1, 1, 1, 1, 0, 0 }
+			{ 10, 2, 1, 1, 1, 1, 0, 0 },
+			50.f
 		}
 	}};
 	return presets;
@@ -228,27 +239,6 @@ inline std::string formatMonzoRatioEquave(
 	return std::string(buf);
 }
 
-// Compute the highest non-equave prime separating two monzo prime exponent vectors.
-// Used to color-code the glowing polyphonic Chord Web in the Tuning Circle OLED:
-// <= 3 -> cyan (pure octaves/fifths), 5 -> gold (sweet thirds), >= 7 -> magenta (exotic upper primes).
-inline int computePairMaxPrime(
-	const int* primes,
-	const int16_t* expA,
-	const int16_t* expB,
-	int numPrimes,
-	int equavePrime
-) {
-	int maxP = 2;
-	for (int i = 0; i < numPrimes; i++) {
-		const int p = primes[i];
-		if (p <= 1 || p == equavePrime) continue;
-		if (expA[i] != expB[i] && p > maxP) {
-			maxP = p;
-		}
-	}
-	return maxP;
-}
-
 // Automatic Virtual Fundamental / Acoustic Chord Root Finder:
 // Given active voices' solved pitches (in V/Oct) and their prime exponents, identifies the
 // true acoustic chord root even across arbitrary inversions (e.g. E-G-C -> C, F-A-C-D -> D),
@@ -279,6 +269,10 @@ inline float computeVirtualChordRoot(
 	float bestScore = 1e30f;
 	for (int r = 0; r < activeCount; r++) {
 		float score = 0.f;
+		bool hasFifth = false;
+		bool hasMinThird = false;
+		bool hasMajThird = false;
+		bool hasMajSixth = false;
 		const int16_t* expR = voicePrimeExps[r];
 		for (int j = 0; j < activeCount; j++) {
 			if (j == r) continue;
@@ -291,6 +285,24 @@ inline float computeVirtualChordRoot(
 				pairD += uniqueLog2[p] * static_cast<float>(std::abs(diff)) * w;
 			}
 			score += pairD;
+
+			// Tenney distance alone would pick the fifth of a minor triad (C-Eb-G -> G), so look at the
+			// octave-reduced interval above the candidate as well (+-30c covers JI, Pythagorean and EDO sizes).
+			const float iv = voiceVolts[j] - voiceVolts[r];
+			const float cents = (iv - std::floor(iv)) * 1200.f;
+			if (std::fabs(cents - 701.96f) <= 30.f) hasFifth = true;
+			else if (std::fabs(cents - 315.64f) <= 30.f) hasMinThird = true;
+			else if (std::fabs(cents - 386.31f) <= 30.f) hasMajThird = true;
+			else if (std::fabs(cents - 884.36f) <= 30.f) hasMajSixth = true;
+		}
+		if (hasFifth) {
+			score -= 3.5f; // A fifth above the candidate is the strongest root cue
+			if (hasMinThird || hasMajThird) {
+				score -= 3.5f; // Complete triad: still finds the root when the lattice can only tune it roughly
+			}
+			if (hasMajThird && hasMajSixth) {
+				score += 4.5f; // Major sixth chord = inverted minor seventh (F-A-C-D -> D)
+			}
 		}
 		// Slight tie-breaker favoring lower bass voice when scores are equal (e.g. symmetric tritone/augmented)
 		score += (voiceVolts[r] - minV) * 0.04f;
@@ -330,11 +342,9 @@ struct AdaptiveJiState {
 	void onChordSolved(
 		int activeCount,
 		const double* solvedRawPitches,
-		float memoryAmt,
-		float gravityAmt
+		float memoryAmt
 	) {
 		const float mem = std::max(0.f, std::min(1.f, memoryAmt));
-		const float grav = std::max(0.f, std::min(1.f, gravityAmt));
 
 		if (mem <= 0.005f) {
 			driftOct = 0.0;
@@ -347,7 +357,7 @@ struct AdaptiveJiState {
 		if (prevCount > 0 && activeCount > 0) {
 			double sumComma = 0.0;
 			int matchCount = 0;
-			constexpr double COMMON_TONE_WINDOW_OCT = 42.0 / 1200.0; // ±42c catches 81/80 (21.5c), 64/63 (27.3c), 36/35 (48c)
+			constexpr double COMMON_TONE_WINDOW_OCT = 42.0 / 1200.0; // ±42c catches 81/80 (21.5c), 64/63 (27.3c)
 			for (int i = 0; i < activeCount; i++) {
 				const double curPitch = solvedRawPitches[i] + driftOct;
 				double bestDiff = 1e9;
@@ -368,8 +378,6 @@ struct AdaptiveJiState {
 			}
 		}
 
-		// Apply gentle Root Gravity so cumulative drift never wanders out of tune over long sets
-		driftOct *= (1.0 - 0.55 * static_cast<double>(grav));
 		// Hard safety clamp (±300 cents)
 		driftOct = std::max(-0.25, std::min(0.25, driftOct));
 
@@ -378,6 +386,20 @@ struct AdaptiveJiState {
 		for (int i = 0; i < prevCount; i++) {
 			prevPitches[i] = solvedRawPitches[i] + driftOct;
 		}
+	}
+
+	// Root Gravity: pulls the drift back toward 0 over time, independent of how often chords are re-solved.
+	// Calibrated so that one chord every 2 s loses up to 55% of its drift per chord at 100% gravity.
+	void applyGravity(double seconds, float gravityAmt) {
+		const double grav = std::max(0.0, std::min(1.0, static_cast<double>(gravityAmt)));
+		if (driftOct == 0.0 || grav <= 0.0 || seconds <= 0.0) return;
+		double next = driftOct * std::exp(0.5 * seconds * std::log(1.0 - 0.55 * grav));
+		if (std::fabs(next) < 1e-9) next = 0.0;
+		// The sounding chord moves with the drift, so its remembered pitches have to move too
+		for (int i = 0; i < prevCount; i++) {
+			prevPitches[i] += next - driftOct;
+		}
+		driftOct = next;
 	}
 };
 

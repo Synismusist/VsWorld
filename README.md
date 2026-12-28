@@ -40,21 +40,21 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
 - **Out — Trig** *(Poly)*: Fires a crisp 10 V / 10 ms trigger whenever a voice snaps to a new Monzo ratio.
 - **Out — V-Root** *(Mono V/Oct)*: Automatic **Virtual Chord Fundamental** — computes the true acoustic root of any held chord (even inversions!) folded cleanly into the bass register.
 - **Out — HD** *(Mono CV, 0–10 V)*: Live **Tenney Harmonic Distance / Tension CV** of the active chord (consonant `5/4` triads = low voltage, exotic `11/7` or `13/8` chords = high voltage — patch directly into Monzo VCO `Fold CV`, `Formant CV`, or filters!).
-- **Out — Δ¢** *(Poly CV, ±5 V)*: Exact cent correction (`V_out - V_in`, `1 V` per `10 cents`) per voice.
+- **Out — Δ¢** *(Poly CV, ±5 V)*: Exact cent correction (`V_out - V_in`, `1 V` per `10 cents`) per voice. With `Transpose` active, `V_in` counts as already transposed.
 - **Out — Drift** *(Mono CV, ±5 V)*: Live accumulated comma drift in Adaptive JI mode (`1 V` per `10 cents`).
 - **In — A/B Trig & 6 Bipolar CV Inputs (`Pul`, `Mem`, `Grv` | `Rtn`, `Vib`, `Lim`):** Live `A ↔ B` tuning switching plus full `±5 V` CV modulation with bipolar attenuverters on all 6 flagship faders.
 
 ### Adaptive Intonation & Performance Deck (Right Column)
 
-- **Quick Tuning `Preset` Dropdown & Microtonal `Transpose`:** Load 10 built-in X-Limit tuning systems (`5-Limit Chromatic`, `7-Limit`, `11-Limit`, `13-Limit`, `19-Limit`, `Pythagorean`, `Bohlen-Pierce 3:1`, `Septimal Blues`, `31-EDO`, `Harmonic Series 1–16`) directly from the panel, shift harmony by exact ratios or commas (`±Oct`, `±3/2`, `±4/3`, `±5/4`, `±81/80`, `±64/63`), latch notes with **`Hold`**, reset comma drift with **`Rst`**, or clear muted circle degrees with **`Clr`**.
+- **Quick Tuning `Preset` Dropdown & Microtonal `Transpose`:** Load 10 built-in X-Limit tuning systems (`5-Limit Chromatic`, `7-Limit`, `11-Limit`, `13-Limit`, `19-Limit`, `Pythagorean`, `Bohlen-Pierce 3:1`, `Septimal Blues`, `31-EDO`, `Harmonic Series 1–16`) directly from the panel, transpose the tuned output by exact ratios or commas (`±Oct`, `±3/2`, `±4/3`, `±5/4`, `±81/80`, `±64/63`), latch notes with **`Hold`**, reset comma drift with **`Rst`**, or clear muted circle degrees with **`Clr`**.
 - **`ADAPTIVE JI` Bank (`Pull`, `Memory`, `Gravity`):**
   - **`Pull` (0–100 %):** Morph smoothly from raw input (e.g. 12-TET) into 100 % pure Just Intonation.
   - **`Memory` (0–100 %):** Dynamic common-tone comma memory — locks shared pitches across chord changes (`C → Am → Dm → G → C`) so chords stay beat-free without comma jumps.
-  - **`Gravity` (0–100 %):** Gently anchors accumulated comma drift back toward your reference `Root`.
+  - **`Gravity` (0–100 %):** Gently pulls accumulated comma drift back toward your reference `Root` over time (at `50 %`, about a quarter of the drift every 2 seconds).
 - **`EXPRESSION` Bank (`Retune`, `Vibrato`, `Limit`):**
   - **`Retune` (0–500 ms):** Exponential choral/string-quartet JI lock-in glide.
   - **`Vibrato` (0–100 %):** Expressive pitch-bend & vibrato pass-through around the pure JI target without stair-stepping.
-  - **`Limit` (0–100 %):** Dynamic Tenney complexity ceiling sweeping smoothly from pure 3/5-limit consonance to full exotic X-Limit ratios.
+  - **`Limit` (0–100 %):** Dynamic Tenney complexity ceiling sweeping smoothly from pure 3/5-limit consonance to full exotic X-Limit ratios. If no allowed (or unmuted) pitch lies inside the *Guess* window, the nearest allowed pitch outside it is used.
 - **`Tuning A / B` Snapshots & Scala Export:** Store and recall two complete tuning systems (click to switch, `Shift+Click` to overwrite, or toggle via `A/B` trigger), and export any custom tuning directly to **Scala (`.scl`)** from the right-click menu.
 
 ### Parameters & Modes
@@ -80,8 +80,8 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
 
 The OLED display visualizes the generated tuning system and currently active voices:
 
-- **Outer ring (Interactive Click-Mask):** Allowed pitches in the scale. **Left-click any spoke** in `1 OCT` mode to mute/unmute that pitch class (muted notes dim with a coral marker); right-click the circle or press `Clr` to clear all mutes.
-- **Inner ring + Prime-Color Chord Web:** Active quantized voices connected by glowing lines color-coded by pairwise prime limit (cyan = 2/3 pure fifths, gold = 5-limit thirds, magenta = 7/11/13+ upper primes).
+- **Outer ring (Interactive Click-Mask):** Allowed pitches in the scale. The circle spans one equave of the Tenney metric (`2:1`, or e.g. `3:1` for Bohlen-Pierce). **Left-click any spoke** in circle mode to mute/unmute that pitch class (muted notes dim with a coral marker); right-click the circle or press `Clr` to clear all mutes.
+- **Inner ring:** Active quantized voices.
 - **Live Corner & Ratio HUD:** Displays `PITCH`/`FREQ`, live **Tenney `HD` & Comma Drift**, `1 OCT`/`3 OCT`, live exact **Monzo ratios (`1/1 5/4 3/2 15/8`)**, and visible/active note count.
 
 ### Factory Presets

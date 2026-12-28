@@ -229,6 +229,7 @@ struct XLimitJIAutotuner : Module {
 	std::vector<Monzo> mVoltageList;
 	std::vector<float> mAngles;
 	std::vector<float> mAnglesSpiral;
+	double mAnglesEquaveOct = 1.0; // Period covered by mAngles (guarded by mDisplayMutex)
 
 	// Scale prime basis saved for pairwise Tenney chord solving, exact ratios & Virtual Root
 	int mNumPrimes = 0;
@@ -253,21 +254,15 @@ struct XLimitJIAutotuner : Module {
 	std::vector<float> mMutedAngles;
 	std::array<float, MAX_MUTED_ANGLES> mAudioMutedAngles{};
 	int mAudioMutedCount = 0;
+	uint64_t mAudioMaskVer = 0; // Bumped when the audio thread has actually copied a new mask
 	std::atomic<bool> mMaskDirty{false};
 
 	// Live Harmonic HUD telemetry (lock-free + try_lock ratio snapshot)
-	struct WebEdge {
-		int a;
-		int b;
-		int maxPrime;
-	};
 	std::atomic<float> mUiLiveHd{0.f};
 	std::atomic<float> mUiLiveDriftCents{0.f};
 	std::atomic<uint64_t> mUiHudVersion{0};
 	std::string mUiRatioLine;
-	std::vector<WebEdge> mUiWebEdges;
 	std::string mPendingRatioLine;
-	std::vector<WebEdge> mPendingWebEdges;
 	bool mHudSnapshotDirty = false;
 
 	// Tuning A/B Snapshots
@@ -282,6 +277,7 @@ struct XLimitJIAutotuner : Module {
 		std::vector<float> mutedAngles;
 	};
 	TuningSnapshot mTuningSlots[2]{};
+	mutable std::mutex mSlotMutex; // Guards mTuningSlots (autosave reads them while the audio thread runs)
 	std::atomic<int> mActiveTuningSlot{0};
 	std::atomic<int> mPendingTuningCmd{0}; // 1=select A, 2=select B, 3=store A, 4=store B
 	std::atomic<int> mPendingPresetLoad{-1};
@@ -290,7 +286,12 @@ struct XLimitJIAutotuner : Module {
 
 	// Flagship Adaptive JI, Vibrato, Retune Glide, Hold & 6-Out state (float64 V/Oct precision!)
 	vsworld::AdaptiveJiState mAdaptive{};
-	std::array<double, PORT_MAX_CHANNELS> mSolvedTargetV{};
+	std::array<double, PORT_MAX_CHANNELS> mSolvedTargetV{}; // Root + lattice pitch, WITHOUT drift and transpose
+	std::array<double, PORT_MAX_CHANNELS> mVoiceDriftOct{};  // Follows the live drift while held, frozen on release
+	std::array<double, PORT_MAX_CHANNELS> mVoiceTransposeOct{};
+	double mVRootDriftOct = 0.0;
+	double mGravityElapsed = 0.0;
+	bool mForceResolve = false;
 	std::array<float, PORT_MAX_CHANNELS> mPrevSnappedHarmonic{};
 	std::array<float, PORT_MAX_CHANNELS> mVinSnapAnchor{};
 	std::array<double, PORT_MAX_CHANNELS> mSlewOut{};
@@ -509,9 +510,10 @@ struct XLimitJIAutotuner : Module {
 			}
 			dst.tenneyMetric = p.tenneyMetric;
 			dst.chordMode = CHORD_WITH_ROOT;
-			dst.guessBounds = 50.f;
+			dst.guessBounds = p.guessBounds;
 			dst.mutedAngles.clear();
 		};
+		std::lock_guard<std::mutex> slotLock(mSlotMutex);
 		fillFromPreset(mTuningSlots[0], presets[0]); // A = 5-Limit Chromatic
 		fillFromPreset(mTuningSlots[1], presets[1]); // B = 7-Limit Lattice
 		mActiveTuningSlot.store(0, std::memory_order_relaxed);
@@ -563,6 +565,15 @@ struct XLimitJIAutotuner : Module {
 			params[UB0_PARAM + i].setValue(static_cast<float>(p.ub[i]));
 		}
 		setTenneyMetric(p.tenneyMetric);
+		// Narrow the Guess window for EDO presets, and undo exactly that when leaving them again
+		static constexpr float EDO_BOUNDS = 19.f;
+		const float curBounds = params[GUESSBOUND_PARAM].getValue();
+		if (p.guessBounds < curBounds && p.guessBounds <= EDO_BOUNDS) {
+			params[GUESSBOUND_PARAM].setValue(p.guessBounds);
+		}
+		else if (p.guessBounds > EDO_BOUNDS && curBounds == EDO_BOUNDS) {
+			params[GUESSBOUND_PARAM].setValue(p.guessBounds);
+		}
 		params[PRESET_PARAM].setValue(static_cast<float>(presetIdx));
 		mLastPresetParam = presetIdx;
 		{
@@ -790,9 +801,12 @@ struct XLimitJIAutotuner : Module {
 		json_t* rootJ = json_object();
 		json_object_set_new(rootJ, "monzoLimit", json_integer(getMonzoLimitIndex()));
 		json_object_set_new(rootJ, "tenneyMetric", json_integer(getTenneyMetric()));
-		json_object_set_new(rootJ, "activeSlot", json_integer(mActiveTuningSlot.load(std::memory_order_relaxed)));
-		json_object_set_new(rootJ, "slotA", tuningSlotToJson(mTuningSlots[0]));
-		json_object_set_new(rootJ, "slotB", tuningSlotToJson(mTuningSlots[1]));
+		{
+			std::lock_guard<std::mutex> slotLock(mSlotMutex);
+			json_object_set_new(rootJ, "activeSlot", json_integer(mActiveTuningSlot.load(std::memory_order_relaxed)));
+			json_object_set_new(rootJ, "slotA", tuningSlotToJson(mTuningSlots[0]));
+			json_object_set_new(rootJ, "slotB", tuningSlotToJson(mTuningSlots[1]));
+		}
 		json_t* mJ = json_array();
 		{
 			std::lock_guard<std::mutex> lock(mDisplayMutex);
@@ -814,8 +828,11 @@ struct XLimitJIAutotuner : Module {
 		if (json_t* sJ = json_object_get(rootJ, "activeSlot")) {
 			mActiveTuningSlot.store(clamp(static_cast<int>(json_integer_value(sJ)), 0, 1), std::memory_order_relaxed);
 		}
-		if (json_t* jA = json_object_get(rootJ, "slotA")) tuningSlotFromJson(jA, mTuningSlots[0]);
-		if (json_t* jB = json_object_get(rootJ, "slotB")) tuningSlotFromJson(jB, mTuningSlots[1]);
+		{
+			std::lock_guard<std::mutex> slotLock(mSlotMutex);
+			if (json_t* jA = json_object_get(rootJ, "slotA")) tuningSlotFromJson(jA, mTuningSlots[0]);
+			if (json_t* jB = json_object_get(rootJ, "slotB")) tuningSlotFromJson(jB, mTuningSlots[1]);
+		}
 		if (json_t* mJ = json_object_get(rootJ, "mutedAngles")) {
 			if (json_is_array(mJ)) {
 				std::lock_guard<std::mutex> lock(mDisplayMutex);
@@ -879,10 +896,12 @@ struct XLimitJIAutotuner : Module {
 		return mScaleVersion.load(std::memory_order_acquire);
 	}
 
-	void copyScaleAngles(std::vector<float>& angles, std::vector<float>& anglesSpiral) const {
+	// Returns the period (in octaves) covered by `angles`
+	double copyScaleAngles(std::vector<float>& angles, std::vector<float>& anglesSpiral) const {
 		std::lock_guard<std::mutex> lock(mDisplayMutex);
 		angles = mAngles;
 		anglesSpiral = mAnglesSpiral;
+		return mAnglesEquaveOct;
 	}
 
 	int copyUsedAngles(std::array<float, PORT_MAX_CHANNELS>& dst) const {
@@ -1328,12 +1347,14 @@ struct XLimitJIAutotuner : Module {
 
 		std::vector<float> newAngles;
 		std::vector<float> newAnglesSpiral;
-		filterAngles(mVoltageList, newAngles, 0.0, 1.0);
+		const double equaveOct = vsworld::autotunerEquaveOctForMetric(tenneyMetric);
+		filterAngles(mVoltageList, newAngles, 0.0, equaveOct);
 		filterAngles(mVoltageList, newAnglesSpiral, -1.001, 2.0);
 		{
 			std::lock_guard<std::mutex> lock(mDisplayMutex);
 			mAngles.swap(newAngles);
 			mAnglesSpiral.swap(newAnglesSpiral);
+			mAnglesEquaveOct = equaveOct;
 		}
 		mScaleVersion.fetch_add(1, std::memory_order_release);
 
@@ -1361,26 +1382,29 @@ struct XLimitJIAutotuner : Module {
 		if (mAudioMutedCount <= 0 && mEffLimit >= 0.99f) {
 			return fallback;
 		}
-		// Search outward from lower for nearest unmuted monzo within limit
-		int baseIdx = static_cast<int>(std::distance(vec.begin(), lower));
+		// Walk outward in order of distance, so the first allowed monzo is the nearest one. Staying within half
+		// an equave reaches every pitch class without letting a note jump into a distant register.
 		const int n = static_cast<int>(vec.size());
-		const Monzo* best = nullptr;
-		double bestDist = 1e9;
-		for (int step = 0; step < 96; step++) {
-			int idxs[2] = { baseIdx - 1 - step, baseIdx + step };
-			for (int idx : idxs) {
-				if (idx < 0 || idx >= n) continue;
-				const Monzo& m = vec[idx];
-				double d = std::abs(m.pitch - target);
-				if (d >= bestDist) continue;
-				if (m.tenney <= mMaxAllowedTenney && !isPitchMutedAudio(m.pitch, eqOct)) {
-					best = &m;
-					bestDist = d;
-				}
+		const int baseIdx = static_cast<int>(std::distance(vec.begin(), lower));
+		const double maxDist = 0.5 * std::max(1.0, eqOct) + 1e-6;
+		auto searchAllowed = [&](float maxTenney) -> const Monzo* {
+			int lo = baseIdx - 1;
+			int hi = baseIdx;
+			for (int budget = 131072; budget > 0; budget--) {
+				const double dLo = (lo >= 0) ? (target - vec[lo].pitch) : 1e9;
+				const double dHi = (hi < n) ? (vec[hi].pitch - target) : 1e9;
+				if (!(std::min(dLo, dHi) <= maxDist)) break;
+				const Monzo& m = (dLo < dHi) ? vec[lo--] : vec[hi++];
+				if (m.tenney <= maxTenney && !isPitchMutedAudio(m.pitch, eqOct)) return &m;
 			}
-			if (best && bestDist < 0.08) break;
+			return nullptr;
+		};
+		if (const Monzo* m = searchAllowed(mMaxAllowedTenney)) return m;
+		// Nothing below the Limit ceiling nearby: still respect the mutes
+		if (mAudioMutedCount > 0) {
+			if (const Monzo* m = searchAllowed(1e9f)) return m;
 		}
-		return best ? best : fallback;
+		return fallback;
 	}
 
 	const Monzo* findClosestMonzoGuess(double target, double bounds, double eqOct) const {
@@ -1398,18 +1422,15 @@ struct XLimitJIAutotuner : Module {
 		}
 
 		const Monzo* bestValid = nullptr;
-		const Monzo* bestAny = nullptr;
 		for (auto it = lower; it != upper; ++it) {
-			if (!bestAny || it->tenney < bestAny->tenney) {
-				bestAny = &(*it);
-			}
 			if (it->tenney <= mMaxAllowedTenney && !isPitchMutedAudio(it->pitch, eqOct)) {
 				if (!bestValid || it->tenney < bestValid->tenney) {
 					bestValid = &(*it);
 				}
 			}
 		}
-		return bestValid ? bestValid : (bestAny ? bestAny : findClosestMonzoInSorted(target, eqOct));
+		// Everything in the window is muted or above the Limit ceiling: take the nearest allowed pitch outside it
+		return bestValid ? bestValid : findClosestMonzoInSorted(target, eqOct);
 	}
 
 	void fillPrimeExpArray(const Monzo* m, std::array<int16_t, MAX_UNIQUE_PRIMES>& outExp) const {
@@ -1542,12 +1563,9 @@ struct XLimitJIAutotuner : Module {
 				const float key = it->tenney + static_cast<float>(std::abs(it->pitch - target)) * 1e-3f;
 				insertUnique(&(*it), key, tenneySlots);
 			}
-			// Graceful fallback if all candidates in window were muted or above Limit ceiling
+			// Everything in the window is muted or above the Limit ceiling: take the nearest allowed pitch outside it
 			if (count == 0) {
-				for (auto it = lower; it != upper; ++it) {
-					const float key = it->tenney + static_cast<float>(std::abs(it->pitch - target)) * 1e-3f;
-					insertUnique(&(*it), key, tenneySlots);
-				}
+				insertUnique(findClosestMonzoInSorted(target, eqOct), 0.f, tenneySlots);
 			}
 
 			if (!includeRoot && count < CHORD_MAX_CANDS) {
@@ -1556,6 +1574,7 @@ struct XLimitJIAutotuner : Module {
 				std::array<float, 4> nearErrs{};
 				int nearCount = 0;
 				for (auto it = lower; it != upper; ++it) {
+					if (it->tenney > mMaxAllowedTenney || isPitchMutedAudio(it->pitch, eqOct)) continue;
 					bool already = false;
 					for (int k = 0; k < count; k++) {
 						if (std::abs(topPtrs[k]->pitch - it->pitch) < 1e-7) {
@@ -1799,7 +1818,6 @@ struct XLimitJIAutotuner : Module {
 			mLiveHdTargetVolts = 0.f;
 			mUiLiveHd.store(0.f, std::memory_order_relaxed);
 			mPendingRatioLine.clear();
-			mPendingWebEdges.clear();
 			mHudSnapshotDirty = true;
 			return;
 		}
@@ -1808,7 +1826,8 @@ struct XLimitJIAutotuner : Module {
 		std::array<float, PORT_MAX_CHANNELS> actVolts{};
 		std::array<const int16_t*, PORT_MAX_CHANNELS> expPtrs{};
 		for (int i = 0; i < activeCount; i++) {
-			actVolts[i] = static_cast<float>(mSolvedTargetV[activeIdx[i]]);
+			const int c = activeIdx[i];
+			actVolts[i] = static_cast<float>(mSolvedTargetV[c] + mVoiceTransposeOct[c]);
 			expPtrs[i] = activeExps[i].data();
 		}
 		mLiveVRootVolts = vsworld::computeVirtualChordRoot(
@@ -1827,7 +1846,7 @@ struct XLimitJIAutotuner : Module {
 		mUiLiveHd.store(hdVal, std::memory_order_relaxed);
 		mLiveHdTargetVolts = clamp(hdVal * 1.15f, 0.f, 10.f);
 
-		// 3. Exact Ratio HUD line (up to 4 lowest/active voices) & Prime-Color Chord Web edges
+		// 3. Exact Ratio HUD line (up to 4 lowest/active voices)
 		mPendingRatioLine.clear();
 		const int showN = std::min(activeCount, 4);
 		for (int i = 0; i < showN; i++) {
@@ -1837,21 +1856,12 @@ struct XLimitJIAutotuner : Module {
 				mUniquePrimes.data(), activeExps[i].data(), mNumPrimes, eqPrime, static_cast<double>(mCachedHarmonic[c])
 			);
 		}
-		mPendingWebEdges.clear();
-		const int webN = std::min(activeCount, 8);
-		for (int i = 0; i < webN; i++) {
-			for (int j = i + 1; j < webN; j++) {
-				const int mp = vsworld::computePairMaxPrime(
-					mUniquePrimes.data(), activeExps[i].data(), activeExps[j].data(), mNumPrimes, eqPrime
-				);
-				mPendingWebEdges.push_back({ i, j, mp });
-			}
-		}
 		mHudSnapshotDirty = true;
 	}
 
 	void process(const ProcessArgs& args) override {
 		const float dt = args.sampleTime;
+		mGravityElapsed += dt;
 
 		// Sample-accurate Tuning A <-> B toggle trigger input
 		if (inputs[AB_TRIG_INPUT].isConnected() && mAbTrigIn.process(rescale(inputs[AB_TRIG_INPUT].getVoltage(), 0.1f, 1.f, 0.f, 1.f))) {
@@ -1882,6 +1892,7 @@ struct XLimitJIAutotuner : Module {
 			if (mResetDriftBtnTrig.process(params[RESET_DRIFT_PARAM].getValue() >= 0.5f)
 				|| mPendingResetDrift.exchange(false, std::memory_order_acq_rel)) {
 				mAdaptive.reset();
+				mForceResolve = true;
 				mSlewDriftOct = 0.f;
 				mUiLiveDriftCents.store(0.f, std::memory_order_relaxed);
 			}
@@ -1897,19 +1908,27 @@ struct XLimitJIAutotuner : Module {
 			}
 
 			const int tCmd = mPendingTuningCmd.exchange(0, std::memory_order_acq_rel);
-			if (tCmd == 1 || tCmd == 2) {
-				const int tgt = tCmd - 1;
-				const int cur = clamp(mActiveTuningSlot.load(std::memory_order_relaxed), 0, 1);
-				if (tgt != cur) {
-					capturePanelIntoSlot(mTuningSlots[cur]);
-					mActiveTuningSlot.store(tgt, std::memory_order_relaxed);
-					applySlotToPanel(mTuningSlots[tgt]);
+			if (tCmd != 0) {
+				std::unique_lock<std::mutex> slotLock(mSlotMutex, std::try_to_lock);
+				if (!slotLock.owns_lock()) {
+					// Slots are being saved right now: retry on the next tick unless a newer command arrived
+					int expected = 0;
+					mPendingTuningCmd.compare_exchange_strong(expected, tCmd, std::memory_order_acq_rel);
 				}
-			}
-			else if (tCmd == 3 || tCmd == 4) {
-				const int tgt = tCmd - 3;
-				capturePanelIntoSlot(mTuningSlots[tgt]);
-				mActiveTuningSlot.store(tgt, std::memory_order_relaxed);
+				else if (tCmd == 1 || tCmd == 2) {
+					const int tgt = tCmd - 1;
+					const int cur = clamp(mActiveTuningSlot.load(std::memory_order_relaxed), 0, 1);
+					if (tgt != cur) {
+						capturePanelIntoSlot(mTuningSlots[cur]);
+						mActiveTuningSlot.store(tgt, std::memory_order_relaxed);
+						applySlotToPanel(mTuningSlots[tgt]);
+					}
+				}
+				else if (tCmd == 3 || tCmd == 4) {
+					const int tgt = tCmd - 3;
+					capturePanelIntoSlot(mTuningSlots[tgt]);
+					mActiveTuningSlot.store(tgt, std::memory_order_relaxed);
+				}
 			}
 
 			// Copy click-mask into audio-thread cache when changed
@@ -1920,6 +1939,7 @@ struct XLimitJIAutotuner : Module {
 					for (int i = 0; i < mAudioMutedCount; i++) {
 						mAudioMutedAngles[i] = mMutedAngles[i];
 					}
+					mAudioMaskVer++;
 				}
 				else {
 					mMaskDirty.store(true, std::memory_order_release);
@@ -1960,8 +1980,14 @@ struct XLimitJIAutotuner : Module {
 
 			if (mEffMemory <= 0.005f && std::fabs(mAdaptive.driftOct) > 1e-6) {
 				mAdaptive.driftOct = 0.0;
+				mForceResolve = true;
 				mUiLiveDriftCents.store(0.f, std::memory_order_relaxed);
 			}
+			if (mAdaptive.driftOct != 0.0) {
+				mAdaptive.applyGravity(mGravityElapsed, mEffGravity);
+				mUiLiveDriftCents.store(static_cast<float>(mAdaptive.driftOct * 1200.0), std::memory_order_relaxed);
+			}
+			mGravityElapsed = 0.0;
 
 			updateCurrentParams();
 			updateButtonLights();
@@ -1997,7 +2023,6 @@ struct XLimitJIAutotuner : Module {
 				std::unique_lock<std::mutex> lock(mDisplayMutex, std::try_to_lock);
 				if (lock.owns_lock()) {
 					mUiRatioLine = mPendingRatioLine;
-					mUiWebEdges = mPendingWebEdges;
 					mHudSnapshotDirty = false;
 					mUiHudVersion.fetch_add(1, std::memory_order_release);
 				}
@@ -2012,10 +2037,11 @@ struct XLimitJIAutotuner : Module {
 		if (errConn) outputs[ERROR_OUTPUT].setChannels(channels);
 
 		const float rootF = inputs[ROOT_INPUT].getVoltage();
-		const double baseNoDrift = static_cast<double>(rootF) + mTransposeOct;
+		// Transpose is added after quantizing (see output stage); as a root offset it would be snapped away again
+		const double baseNoDrift = static_cast<double>(rootF);
 		const double eqOct = vsworld::autotunerEquaveOctForMetric(getTenneyMetric());
 		const uint64_t scaleVersion = mScaleVersion.load(std::memory_order_relaxed);
-		const uint64_t maskVersion = mMaskVersion.load(std::memory_order_relaxed);
+		const uint64_t maskVersion = mAudioMaskVer;
 		const ProcessMode mode = mActiveMode;
 		const ChordMode chordMode = (mode == MODE_GUESS && channels > 1) ? mChordMode : CHORD_OFF;
 		const int modeKey = static_cast<int>(mode) + (static_cast<int>(chordMode) * 16);
@@ -2023,7 +2049,8 @@ struct XLimitJIAutotuner : Module {
 			: (mode == MODE_REMAP) ? mRemapKeysPerOct
 			: 0.0;
 
-		const bool globalDirty = (scaleVersion != mCachedScaleVersion)
+		const bool globalDirty = mForceResolve
+			|| (scaleVersion != mCachedScaleVersion)
 			|| (maskVersion != mCachedMaskVer)
 			|| (modeKey != mCachedMode)
 			|| (modeParam != mCachedModeParam)
@@ -2054,7 +2081,9 @@ struct XLimitJIAutotuner : Module {
 
 		std::array<float, PORT_MAX_CHANNELS> vins{};
 		for (int c = 0; c < channels; c++) {
-			vins[c] = inputs[VIN_INPUT].getPolyVoltage(c);
+			// Hold: everything downstream sees the latched input until this voice's own gate rises
+			const bool latched = mHoldOn && mChannelValid[c] && !gateRose[c];
+			vins[c] = latched ? mCachedVin[c] : inputs[VIN_INPUT].getPolyVoltage(c);
 		}
 
 		// Vibrato / pitch-bend deadband: suppresses re-snapping while player bends smoothly around a locked ratio
@@ -2062,9 +2091,11 @@ struct XLimitJIAutotuner : Module {
 
 		auto needsResnapForVoice = [&](int c) -> bool {
 			if (!mChannelValid[c]) return true;
-			if (mHoldOn) {
-				return gateConnected ? gateRose[c] : false;
-			}
+			// A new gate is always a new note, even at the same voltage (root or scale may have changed meanwhile)
+			if (gateRose[c]) return true;
+			if (mHoldOn) return false;
+			const uint16_t bit = static_cast<uint16_t>(1u << c);
+			if ((activeMask & bit) && !(mCachedActiveMask & bit)) return true;
 			const float dv = std::fabs(vins[c] - mVinSnapAnchor[c]);
 			if (vibDeadbandOct > 0.f) {
 				return dv > vibDeadbandOct;
@@ -2088,6 +2119,8 @@ struct XLimitJIAutotuner : Module {
 					mCachedHarmonic[c] = static_cast<float>(h);
 					mPrevSnappedHarmonic[c] = static_cast<float>(h);
 					mSolvedTargetV[c] = clampD(baseNoDrift + h, -10.0, 10.0);
+					mVoiceDriftOct[c] = 0.0;
+					mVoiceTransposeOct[c] = mTransposeOct;
 					mCachedVout[c] = static_cast<float>(mSolvedTargetV[c]);
 					mChannelValid[c] = true;
 				}
@@ -2112,8 +2145,7 @@ struct XLimitJIAutotuner : Module {
 					for (int i = 0; i < activeCount; i++) {
 						rawSolved[i] = baseNoDrift + activeHarmonics[i];
 					}
-					mAdaptive.onChordSolved(activeCount, rawSolved.data(), mEffMemory, mEffGravity);
-					const double finalBase = baseNoDrift + mAdaptive.driftOct;
+					mAdaptive.onChordSolved(activeCount, rawSolved.data(), mEffMemory);
 
 					for (int i = 0; i < activeCount; i++) {
 						const int c = activeIdx[i];
@@ -2125,7 +2157,8 @@ struct XLimitJIAutotuner : Module {
 						mCachedVin[c] = vins[c];
 						mVinSnapAnchor[c] = vins[c];
 						mCachedHarmonic[c] = hF;
-						mSolvedTargetV[c] = clampD(finalBase + activeHarmonics[i], -10.0, 10.0);
+						mSolvedTargetV[c] = clampD(baseNoDrift + activeHarmonics[i], -10.0, 10.0);
+						mVoiceTransposeOct[c] = mTransposeOct;
 						mCachedVout[c] = static_cast<float>(mSolvedTargetV[c]);
 						mChannelValid[c] = true;
 						mAnglesUsed[i].store(hF, std::memory_order_relaxed);
@@ -2137,8 +2170,7 @@ struct XLimitJIAutotuner : Module {
 					const double h = m ? m->pitch : (static_cast<double>(vins[c]) - solveBase);
 					fillPrimeExpArray(m, activeExps[0]);
 					rawSolved[0] = baseNoDrift + h;
-					mAdaptive.onChordSolved(1, rawSolved.data(), mEffMemory, mEffGravity);
-					const double finalBase = baseNoDrift + mAdaptive.driftOct;
+					mAdaptive.onChordSolved(1, rawSolved.data(), mEffMemory);
 					const float hF = static_cast<float>(h);
 					if (mChannelValid[c] && std::fabs(hF - mPrevSnappedHarmonic[c]) > (2.f / 1200.f)) {
 						mTrigPulses[c].trigger(0.010f);
@@ -2147,7 +2179,8 @@ struct XLimitJIAutotuner : Module {
 					mCachedVin[c] = vins[c];
 					mVinSnapAnchor[c] = vins[c];
 					mCachedHarmonic[c] = hF;
-					mSolvedTargetV[c] = clampD(finalBase + h, -10.0, 10.0);
+					mSolvedTargetV[c] = clampD(baseNoDrift + h, -10.0, 10.0);
+					mVoiceTransposeOct[c] = mTransposeOct;
 					mCachedVout[c] = static_cast<float>(mSolvedTargetV[c]);
 					mChannelValid[c] = true;
 					mAnglesUsed[0].store(hF, std::memory_order_relaxed);
@@ -2198,6 +2231,8 @@ struct XLimitJIAutotuner : Module {
 				mVinSnapAnchor[c] = vinF;
 				mCachedHarmonic[c] = hF;
 				mSolvedTargetV[c] = clampD(baseNoDrift + harmonicVoltage, -10.0, 10.0);
+				mVoiceDriftOct[c] = 0.0;
+				mVoiceTransposeOct[c] = mTransposeOct;
 				mCachedVout[c] = static_cast<float>(mSolvedTargetV[c]);
 				mChannelValid[c] = true;
 				fillPrimeExpArray(chosenM, mSolvedPrimeExps[c]);
@@ -2231,6 +2266,7 @@ struct XLimitJIAutotuner : Module {
 		}
 
 		if (solvedNow) {
+			mForceResolve = false;
 			updateHarmonicTelemetry(activeCount, activeIdx, activeExps, solvedAvgHd, eqOct);
 			mCachedScaleVersion = scaleVersion;
 			mCachedMaskVer = maskVersion;
@@ -2250,15 +2286,22 @@ struct XLimitJIAutotuner : Module {
 		mLiveHdSmoothVolts += (mLiveHdTargetVolts - mLiveHdSmoothVolts) * hdAlpha;
 		mSlewDriftOct += (static_cast<float>(mAdaptive.driftOct) - mSlewDriftOct) * hdAlpha;
 
+		if (chordMode == CHORD_OFF) mVRootDriftOct = 0.0;
+		else if (activeCount > 0) mVRootDriftOct = mAdaptive.driftOct;
+
 		for (int c = 0; c < channels; c++) {
-			double jiV = mSolvedTargetV[c];
+			if (chordMode != CHORD_OFF && ((activeMask >> c) & 1u) != 0u) {
+				mVoiceDriftOct[c] = mAdaptive.driftOct;
+			}
+			double jiV = mSolvedTargetV[c] + mVoiceDriftOct[c] + mVoiceTransposeOct[c];
 			// Expressive Vibrato / Pitch-Bend pass-through around the pure JI target
 			if (mEffVibrato > 0.005f && ((activeMask >> c) & 1u) != 0u) {
 				const double bend = clampD(static_cast<double>(vins[c] - mVinSnapAnchor[c]), -static_cast<double>(vibDeadbandOct), static_cast<double>(vibDeadbandOct));
 				jiV += bend * static_cast<double>(mEffVibrato);
 			}
 			// Pull Strength: 0% raw input -> 100% pure X-Limit JI (computed in exact float64!)
-			const double vinD = static_cast<double>(vins[c]);
+			// The dry side is transposed too, so Pull only morphs the intonation and not the interval
+			const double vinD = static_cast<double>(vins[c]) + mVoiceTransposeOct[c];
 			const double targetOut = clampD(vinD + (jiV - vinD) * static_cast<double>(mEffPull), -10.0, 10.0);
 			if (!mSlewInit[c] || mEffRetuneSec <= 0.001f) {
 				mSlewOut[c] = targetOut;
@@ -2280,12 +2323,12 @@ struct XLimitJIAutotuner : Module {
 				outputs[TRIG_OUTPUT].setVoltage(mTrigPulses[c].process(dt) ? 10.f : 0.f, c);
 			}
 			if (errConn) {
-				// ±5 V = ±50 cents (1 V per 10 cents)
-				outputs[ERROR_OUTPUT].setVoltage(clamp((outF - vins[c]) * 120.f, -5.f, 5.f), c);
+				// ±5 V = ±50 cents (1 V per 10 cents), relative to the transposed input
+				outputs[ERROR_OUTPUT].setVoltage(clamp(static_cast<float>(mSlewOut[c] - vinD) * 120.f, -5.f, 5.f), c);
 			}
 		}
 
-		outputs[VROOT_OUTPUT].setVoltage(mLiveVRootVolts);
+		outputs[VROOT_OUTPUT].setVoltage(mLiveVRootVolts + static_cast<float>(mVRootDriftOct));
 		outputs[HD_OUTPUT].setVoltage(mLiveHdSmoothVolts);
 		outputs[DRIFT_OUTPUT].setVoltage(clamp(mSlewDriftOct * 120.f, -5.f, 5.f));
 
@@ -2297,6 +2340,12 @@ namespace {
 
 inline double tuningFractionalPart(double value) {
 	return value - std::floor(value);
+}
+
+// Position (0..1 turn) of a pitch on the tuning circle, which spans one equave (2:1, 3:1, ...)
+inline float tuningCircleTurn(float pitchOct, float equaveOct, bool freqSpace) {
+	const float frac = static_cast<float>(tuningFractionalPart(static_cast<double>(pitchOct) / equaveOct));
+	return freqSpace ? ((std::exp2(frac * equaveOct) - 1.f) / (std::exp2(equaveOct) - 1.f)) : frac;
 }
 
 inline NVGcolor tuningHsvToRgb(float h, float s, float v) {
@@ -2424,6 +2473,7 @@ struct TuningCircleBg : Widget {
 	bool mCircleMode = true;
 	bool mFreqSpace = false;
 	bool mHasModule = false;
+	float mEquaveOct = 1.f;
 
 	TuningCircleBg() = default;
 
@@ -2431,7 +2481,7 @@ struct TuningCircleBg : Widget {
 		constexpr float TOL = 3.5f / 1200.f;
 		for (float m : mMutedAngles) {
 			float d = std::fabs(a - m);
-			if (d <= TOL || std::fabs(d - 1.f) <= TOL) return true;
+			if (d <= TOL || std::fabs(d - mEquaveOct) <= TOL) return true;
 		}
 		return false;
 	}
@@ -2469,7 +2519,12 @@ struct TuningCircleBg : Widget {
 		nvgText(args.vg, padX, padTop, mFreqSpace ? "FREQ" : "PITCH", nullptr);
 
 		// Bottom-left: 1 OCT / 3 OCT mode indicator
-		nvgText(args.vg, padX, padBot, mCircleMode ? "1 OCT" : "3 OCT", nullptr);
+		char spanBuf[16];
+		std::snprintf(spanBuf, sizeof(spanBuf), "%s", mCircleMode ? "1 OCT" : "3 OCT");
+		if (mCircleMode && mEquaveOct != 1.f) {
+			std::snprintf(spanBuf, sizeof(spanBuf), "1x %d:1", static_cast<int>(std::round(std::exp2(mEquaveOct))));
+		}
+		nvgText(args.vg, padX, padBot, spanBuf, nullptr);
 
 		// Bottom-right: visible (and unmuted) scale steps count
 		size_t noteCount = mCircleMode ? mAngles.size() : mAnglesSpiral.size();
@@ -2501,9 +2556,9 @@ struct TuningCircleBg : Widget {
 			: nvgRGBA(175, 200, 230, 52);
 
 		// Subtle 12-TET reference ticks around outer perimeter
-		for (int k = 0; k < 12; k++) {
+		for (int k = 0; k < 12.f * mEquaveOct - 0.01f; k++) {
 			float t = static_cast<float>(k) / 12.f;
-			float angleRad = (mFreqSpace ? (std::exp2(t) - 1.f - 0.25f) : (t - 0.25f)) * 2.0f * M_PI;
+			float angleRad = (tuningCircleTurn(t, mEquaveOct, mFreqSpace) - 0.25f) * 2.0f * M_PI;
 			float ca = std::cos(angleRad);
 			float sa = std::sin(angleRad);
 			float tickInner = rOuter + mm2px(0.35f);
@@ -2531,9 +2586,7 @@ struct TuningCircleBg : Widget {
 
 		for (float normalizedAngle : mAngles) {
 			const bool muted = isAngleMuted(normalizedAngle);
-			float angleRad = (mFreqSpace
-				? (std::exp2(normalizedAngle) - 1.f - 0.25f)
-				: (normalizedAngle - 0.25f)) * 2.0f * M_PI;
+			float angleRad = (tuningCircleTurn(normalizedAngle, mEquaveOct, mFreqSpace) - 0.25f) * 2.0f * M_PI;
 
 			float ca = std::cos(angleRad);
 			float sa = std::sin(angleRad);
@@ -2542,7 +2595,7 @@ struct TuningCircleBg : Widget {
 			float x2 = centerX + spokeR1 * ca;
 			float y2 = centerY + spokeR1 * sa;
 
-			NVGcolor c = tuningHsvToRgb(tuningFractionalPart(normalizedAngle), 1.f, 1.f);
+			NVGcolor c = tuningHsvToRgb(tuningCircleTurn(normalizedAngle, mEquaveOct, false), 1.f, 1.f);
 			if (muted) {
 				nvgBeginPath(args.vg);
 				nvgMoveTo(args.vg, x1, y1);
@@ -2676,14 +2729,11 @@ struct TuningCircleUsed : Widget {
 	// Preview default: exact 5-Limit Major-7th chord (1/1, 5/4, 3/2, 15/8)
 	std::array<float, PORT_MAX_CHANNELS> mAnglesUsed{{ 0.0000f, 0.3219f, 0.5850f, 0.9069f }};
 	int mAnglesUsedCount = 4;
-	std::vector<XLimitJIAutotuner::WebEdge> mWebEdges{
-		{0, 1, 5}, {0, 2, 3}, {0, 3, 5}, {1, 2, 5}, {1, 3, 3}, {2, 3, 5}
-	};
-
 	bool mIsDark = true;
 	bool mCircleMode = true;
 	bool mFreqSpace = false;
 	bool mHasModule = false;
+	float mEquaveOct = 1.f;
 
 	TuningCircleUsed() = default;
 
@@ -2702,57 +2752,17 @@ struct TuningCircleUsed : Widget {
 		const float r0 = mm2px(TuningCircleBg::RADIUS_INNER_MM + 0.5f);
 		const float r1 = mm2px(TuningCircleBg::RADIUS_MIDDLE_MM - 0.65f);
 
-		std::array<float, PORT_MAX_CHANNELS> tipX{};
-		std::array<float, PORT_MAX_CHANNELS> tipY{};
-
 		for (int i = 0; i < mAnglesUsedCount; i++) {
-			float normalizedAngle = tuningFractionalPart(mAnglesUsed[i]);
-			float angleRad = (mFreqSpace
-				? (std::exp2(normalizedAngle) - 1.f - 0.25f)
-				: (normalizedAngle - 0.25f)) * 2.0f * M_PI;
-			tipX[i] = centerX + r1 * std::cos(angleRad);
-			tipY[i] = centerY + r1 * std::sin(angleRad);
-		}
-
-		// Prime-Color Polyphonic Chord Web connecting active voices (cyan=2/3, gold=5, magenta=7+)
-		if (mAnglesUsedCount >= 2 && !mWebEdges.empty()) {
-			for (const auto& edge : mWebEdges) {
-				if (edge.a >= mAnglesUsedCount || edge.b >= mAnglesUsedCount) continue;
-				NVGcolor ec = (edge.maxPrime <= 3)
-					? nvgRGBA(95, 225, 255, 130)
-					: ((edge.maxPrime == 5) ? nvgRGBA(255, 206, 90, 135) : nvgRGBA(235, 105, 255, 145));
-				NVGcolor eg = ec;
-				eg.a = 0.16f;
-				nvgBeginPath(args.vg);
-				nvgMoveTo(args.vg, tipX[edge.a], tipY[edge.a]);
-				nvgLineTo(args.vg, tipX[edge.b], tipY[edge.b]);
-				nvgStrokeColor(args.vg, eg);
-				nvgStrokeWidth(args.vg, 3.6f);
-				nvgStroke(args.vg);
-
-				nvgBeginPath(args.vg);
-				nvgMoveTo(args.vg, tipX[edge.a], tipY[edge.a]);
-				nvgLineTo(args.vg, tipX[edge.b], tipY[edge.b]);
-				nvgStrokeColor(args.vg, ec);
-				nvgStrokeWidth(args.vg, 1.05f);
-				nvgStroke(args.vg);
-			}
-		}
-
-		for (int i = 0; i < mAnglesUsedCount; i++) {
-			float normalizedAngle = tuningFractionalPart(mAnglesUsed[i]);
-			float angleRad = (mFreqSpace
-				? (std::exp2(normalizedAngle) - 1.f - 0.25f)
-				: (normalizedAngle - 0.25f)) * 2.0f * M_PI;
+			float angleRad = (tuningCircleTurn(mAnglesUsed[i], mEquaveOct, mFreqSpace) - 0.25f) * 2.0f * M_PI;
 
 			float ca = std::cos(angleRad);
 			float sa = std::sin(angleRad);
 			float x1 = centerX + r0 * ca;
 			float y1 = centerY + r0 * sa;
-			float x2 = tipX[i];
-			float y2 = tipY[i];
+			float x2 = centerX + r1 * ca;
+			float y2 = centerY + r1 * sa;
 
-			NVGcolor c = tuningHsvToRgb(normalizedAngle, 0.9999f, 0.9999f);
+			NVGcolor c = tuningHsvToRgb(tuningCircleTurn(mAnglesUsed[i], mEquaveOct, false), 0.9999f, 0.9999f);
 			NVGcolor glow = c;
 			glow.a = 0.32f;
 
@@ -2976,15 +2986,19 @@ struct TuningCircle : Widget {
 
 		float clickNorm = (std::atan2(dy, dx) / (2.f * static_cast<float>(M_PI))) + 0.25f;
 		clickNorm -= std::floor(clickNorm);
+		const float eqOct = mBgWidget->mEquaveOct;
 		if (mBgWidget->mFreqSpace) {
-			clickNorm = std::log2(1.f + clickNorm);
+			clickNorm = std::log2(1.f + clickNorm * (std::exp2(eqOct) - 1.f));
+		}
+		else {
+			clickNorm *= eqOct;
 		}
 
 		float bestA = -1.f;
-		float bestD = 0.035f; // ~42 cents hit tolerance
+		float bestD = 0.035f * eqOct; // ~42 cents hit tolerance on an octave circle
 		for (float a : mBgWidget->mAngles) {
 			float d = std::fabs(a - clickNorm);
-			d = std::min(d, 1.f - d);
+			d = std::min(d, eqOct - d);
 			if (d < bestD) {
 				bestD = d;
 				bestA = a;
@@ -3008,6 +3022,10 @@ struct TuningCircle : Widget {
 			clearTooltip();
 		}
 		Widget::onHover(e);
+		// Rack only sends onLeave to the widget that consumed the hover
+		if (mHoverTip && !e.isConsumed()) {
+			e.consume(this);
+		}
 	}
 
 	void onLeave(const event::Leave& e) override {
@@ -3084,7 +3102,7 @@ struct TuningCircle : Widget {
 		bool bgDirty = modeChanged || (scaleVersion != mLastScaleVersion) || (maskVersion != mLastMaskVersion);
 		if (bgDirty) {
 			if (mModule) {
-				mModule->copyScaleAngles(mBgWidget->mAngles, mBgWidget->mAnglesSpiral);
+				mBgWidget->mEquaveOct = static_cast<float>(mModule->copyScaleAngles(mBgWidget->mAngles, mBgWidget->mAnglesSpiral));
 				mModule->copyMutedAngles(mBgWidget->mMutedAngles);
 			}
 			mBgWidget->mIsDark = isDark;
@@ -3100,18 +3118,17 @@ struct TuningCircle : Widget {
 			mHudOverlay->mLiveHd = mModule->mUiLiveHd.load(std::memory_order_relaxed);
 			mHudOverlay->mLiveDriftCents = mModule->mUiLiveDriftCents.load(std::memory_order_relaxed);
 			const uint64_t hudVer = mModule->mUiHudVersion.load(std::memory_order_acquire);
-			bool webChanged = false;
 			if (!mInitialized || hudVer != mLastHudVersion) {
 				std::lock_guard<std::mutex> lock(mModule->mDisplayMutex);
 				mHudOverlay->mRatioLine = mModule->mUiRatioLine;
-				mUsedWidget->mWebEdges = mModule->mUiWebEdges;
 				mLastHudVersion = hudVer;
-				webChanged = true;
 			}
 
 			std::array<float, PORT_MAX_CHANNELS> currentUsed{};
 			int usedCount = mModule->copyUsedAngles(currentUsed);
-			bool usedDirty = modeChanged || webChanged || (usedCount != mLastUsedCount);
+			const bool equaveChanged = (mUsedWidget->mEquaveOct != mBgWidget->mEquaveOct);
+			mUsedWidget->mEquaveOct = mBgWidget->mEquaveOct;
+			bool usedDirty = modeChanged || equaveChanged || (usedCount != mLastUsedCount);
 			if (!usedDirty) {
 				for (int i = 0; i < usedCount; i++) {
 					if (currentUsed[i] != mLastUsedAngles[i]) {
@@ -4091,18 +4108,19 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 					path += ".scl";
 				}
 				std::vector<float> angs, sp;
-				module->copyScaleAngles(angs, sp);
+				const double eqOct = module->copyScaleAngles(angs, sp);
 				std::vector<float> muted;
 				module->copyMutedAngles(muted);
 				std::vector<float> filtered;
 				for (float a : angs) {
 					bool m = false;
 					for (float ma : muted) {
-						if (std::fabs(a - ma) <= 3.5f / 1200.f) { m = true; break; }
+						const float d = std::fabs(a - ma);
+						if (d <= 3.5f / 1200.f || std::fabs(d - static_cast<float>(eqOct)) <= 3.5f / 1200.f) { m = true; break; }
 					}
 					if (!m) filtered.push_back(a);
 				}
-				const int eqP = std::max(2, vsworld::autotunerIgnoredPrimeForMetric(module->getTenneyMetric()));
+				const int eqP = static_cast<int>(std::round(std::exp2(eqOct)));
 				vsworld::exportTuningToScalaFile(path, "V's World X-Limit JI Autotuner", filtered, eqP);
 			}
 		}));
