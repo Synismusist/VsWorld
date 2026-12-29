@@ -254,6 +254,14 @@ struct VsWorldBlankWidget : ModuleWidget {
 		applyLayout(initHp, module ? module->showLogo : true);
 	}
 
+	void drawLayer(const DrawArgs& args, int layer) override {
+		ModuleWidget::drawLayer(args, layer);
+		if (layer != 1) return;
+		// Middle of the wolf within the two SVGs
+		if (mWordmark->isVisible()) vsworld::drawLogoEyes(args.vg, mWordmark->box.pos.plus(mm2px(Vec(23.04f, 3.7f))));
+		else if (mIcon->isVisible()) vsworld::drawLogoEyes(args.vg, mIcon->box.pos.plus(mm2px(Vec(3.6f, 3.6f))));
+	}
+
 	void applyLayout(int hp, bool showLogo) {
 		hp = clamp(hp, BLANK_MIN_HP, BLANK_MAX_HP);
 		box.size.x = hp * RACK_GRID_WIDTH;

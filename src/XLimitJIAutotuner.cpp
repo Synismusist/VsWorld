@@ -3862,6 +3862,7 @@ struct AutotunerPanel : SvgPanel {
 		if (layer == 1 && XLimitJIAutotuner::resolveDarkTheme(mModule)) {
 			vsworld::drawCosmicStarGlow(args.vg, box.size.x, box.size.y, 0);
 			vsworld::drawCosmicTwinkles(args.vg, box.size.x, box.size.y, 0, mTwinkleSeed);
+			vsworld::drawLogoEyes(args.vg, Vec(box.size.x - mm2px(vsworld::LOGO_FROM_RIGHT_MM), mm2px(111.5f)));
 		}
 		SvgPanel::drawLayer(args, layer);
 	}

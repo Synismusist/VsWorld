@@ -930,6 +930,48 @@ struct OledLightFramebuffer : FramebufferWidget {
 	}
 };
 
+// The eyes of the V's World wolf glow in orange and violet. For layer 1, so they stay lit in a dark room.
+// center: middle of the logo in the SVG. The shapes are the parts of the two faces that its outlines leave open.
+static constexpr float LOGO_FROM_RIGHT_MM = 9.74f; // Same place on every panel
+
+inline void drawLogoEyes(NVGcontext* vg, Vec center) {
+	static const float eyes[2][4][2] = { // mm from the center
+		{{-0.977f, -0.399f}, {-0.580f, -0.267f}, {-0.580f, 0.356f}, {-0.977f, 0.144f}},
+		{{0.372f, -0.261f}, {0.875f, -0.419f}, {0.875f, 0.126f}, {0.372f, 0.379f}}
+	};
+	static const NVGcolor glow[2] = {nvgRGB(255, 160, 0), nvgRGB(180, 30, 255)};
+	static const NVGcolor core[2] = {nvgRGB(255, 196, 64), nvgRGB(208, 96, 255)};
+	auto withAlpha = [](NVGcolor c, float a) {
+		c.a = a;
+		return c;
+	};
+	nvgSave(vg);
+	nvgTranslate(vg, center.x, center.y);
+	for (int e = 0; e < 2; e++) {
+		const float cx = mm2px(0.5f * (eyes[e][0][0] + eyes[e][1][0]));
+		const float cy = mm2px(0.25f * (eyes[e][0][1] + eyes[e][1][1] + eyes[e][2][1] + eyes[e][3][1]));
+		// Wide soft halo, then a tight one
+		for (int pass = 0; pass < 2; pass++) {
+			const float radius = mm2px(pass ? 0.85f : 1.9f);
+			nvgBeginPath(vg);
+			nvgCircle(vg, cx, cy, radius);
+			nvgFillPaint(vg, nvgRadialGradient(vg, cx, cy, 0.f, radius, withAlpha(glow[e], pass ? 0.6f : 0.16f), withAlpha(glow[e], 0.f)));
+			nvgFill(vg);
+		}
+	}
+	for (int e = 0; e < 2; e++) {
+		nvgBeginPath(vg);
+		for (int i = 0; i < 4; i++) {
+			if (i == 0) nvgMoveTo(vg, mm2px(eyes[e][i][0]), mm2px(eyes[e][i][1]));
+			else nvgLineTo(vg, mm2px(eyes[e][i][0]), mm2px(eyes[e][i][1]));
+		}
+		nvgClosePath(vg);
+		nvgFillColor(vg, core[e]);
+		nvgFill(vg);
+	}
+	nvgRestore(vg);
+}
+
 template <typename TModule>
 struct VsPanel : SvgPanel {
 	TModule* mModule = nullptr;
@@ -961,6 +1003,7 @@ struct VsPanel : SvgPanel {
 		if (layer == 1 && resolveModuleDark(mModule)) {
 			drawCosmicStarGlow(args.vg, box.size.x, box.size.y, mCosmicSlot);
 			drawCosmicTwinkles(args.vg, box.size.x, box.size.y, mCosmicSlot, mTwinkleSeed);
+			drawLogoEyes(args.vg, Vec(box.size.x - mm2px(LOGO_FROM_RIGHT_MM), mm2px(111.5f)));
 		}
 		SvgPanel::drawLayer(args, layer);
 	}
