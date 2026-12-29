@@ -135,7 +135,7 @@ Think of each of the 8 rows as **one musical interval** (`a/b`) and **how many s
 
 Every positive step of `3/1` multiplies the frequency by `3` — so 12 steps (`3^12 = 531,441`) shoots ~19 octaves up! That is why Row 0 (`2/1`) needs **negative** exponents (`÷2` up to 19 times) just to bring those notes back down into your playable octave.
 
-This gives you three simple tricks:
+This gives you three simple tricks (the pictures show the **3-octave spiral** — click the button in the center of the circle to switch to it):
 
 1. **Non-repeating octaves (Spiral tuning):**  
    If you set `2/1` to **`-18..0`** and `3/1` to **`0..12`**, the module can fold the 12 fifths *down* into one octave (`-18`), **but cannot multiply the root up by `2`** (`x_max = 0`). So instead of a pure upper octave, the 12th fifth lands **23.5 cents sharp** (the *Pythagorean comma* — the tiny gap next to the top line). Raise `2/1` to **`-18..2`** and pure upper octaves (`×2`, `×4`) reappear:
