@@ -141,6 +141,7 @@ struct XLimitJIAutotuner : Module {
 		MIRROR_PRIME_INPUT,
 		FLOW_INPUT,
 		BEAT_INPUT, // CV or clock, see mBeatClockMode
+		OLD_BEAT_CLOCK_INPUT, // Patches with a cable here would crash Rack without it
 		INPUTS_LEN
 	};
 	enum OutputId {
@@ -516,11 +517,27 @@ struct XLimitJIAutotuner : Module {
 			const float hz = vsworld::autotunerBeatHz(getValue());
 			return (hz <= 0.f) ? "off" : string::f("%.2f Hz", hz);
 		}
+		void setDisplayValueString(std::string s) override {
+			const float value = vsworld::parseAutotunerBeat(s, static_cast<XLimitJIAutotuner*>(module)->mBeatClockMode.load(std::memory_order_relaxed));
+			if (value >= 0.f) setValue(value);
+		}
 	};
 
 	struct MirrorPrimeQuantity : ParamQuantity {
 		std::string getDisplayValueString() override {
 			return static_cast<XLimitJIAutotuner*>(module)->mirrorPrimeText(static_cast<int>(std::round(getValue())));
+		}
+		// "all", "5" or "only 5"
+		void setDisplayValueString(std::string s) override {
+			auto* m = static_cast<XLimitJIAutotuner*>(module);
+			const std::string t = vsworld::normalizeTypedValue(s);
+			for (int i = 0; i <= m->mNumMirrorPrimes.load(std::memory_order_relaxed); i++) {
+				const std::string name = vsworld::normalizeTypedValue(m->mirrorPrimeText(i));
+				if (t == name || (i > 0 && "only" + t == name)) {
+					setValue(static_cast<float>(i));
+					return;
+				}
+			}
 		}
 	};
 
@@ -616,11 +633,12 @@ struct XLimitJIAutotuner : Module {
 			{"Keep chord position (least movement)", "Each note on its own (nearest octave)", "Real inversion (up becomes down)"});
 		configParam(FLOW_PARAM, 0.f, 1.f, 0.f, "Flow (keeps the tuning close to the last chord)", "%", 0.f, 100.f);
 		configParam(FLOW_CV_PARAM, -1.f, 1.f, 0.f, "Flow CV Attenuverter", "%", 0.f, 100.f);
-		configInput(FLOW_INPUT, "Flow CV (±5 V)");
+		configInput(FLOW_INPUT, "Flow CV (±10 V)");
 		configParam<BeatQuantity>(BEAT_PARAM, 0.f, 1.f, 0.f, "Beat (rate at which the pure chord beats)");
 		configParam(BEAT_CV_PARAM, -1.f, 1.f, 0.f, "Beat CV Attenuverter", "%", 0.f, 100.f);
-		configInput(BEAT_INPUT, "Beat CV (±5 V) or clock (right-click menu)");
+		configInput(BEAT_INPUT, "Beat CV (1V/Oct at 100 %)"); // The widget renames it in clock mode
 		configInput(OLD_AB_TRIG_INPUT, "(no longer used)");
+		configInput(OLD_BEAT_CLOCK_INPUT, "(no longer used)");
 
 		configOutput(VOUT_OUTPUT, "V/Oct (Tuned X-Limit JI)");
 		configOutput(TRIG_OUTPUT, "Trigger when a voice changes its ratio (poly, 10 V, 10 ms)");
@@ -2383,7 +2401,8 @@ struct XLimitJIAutotuner : Module {
 			updateCurrentParams();
 			updateButtonLights();
 			lights[MIRROR_LIGHT].setBrightness(mMirrorOn ? 1.f : 0.f);
-			lights[MIRROR_QUANTIZE_LIGHT].setBrightness(params[MIRROR_QUANTIZE_PARAM].getValue());
+			// A single prime is always quantized, so the button has no effect then
+			lights[MIRROR_QUANTIZE_LIGHT].setBrightness(params[MIRROR_QUANTIZE_PARAM].getValue() * (mUiMirrorPrime.load(std::memory_order_relaxed) > 0 ? 0.25f : 1.f));
 
 			const int curMetric = getTenneyMetric();
 			const bool metricChanged = (curMetric != mLastBuiltTenneyMetric);
@@ -2494,7 +2513,7 @@ struct XLimitJIAutotuner : Module {
 		// Flow in steps with a little hysteresis, so noise on the CV does not solve the chord all the time
 		mFlowChordAge += dt;
 		const float flow = clamp(params[FLOW_PARAM].getValue()
-			+ (inputs[FLOW_INPUT].isConnected() ? inputs[FLOW_INPUT].getVoltage() * 0.2f * params[FLOW_CV_PARAM].getValue() : 0.f), 0.f, 1.f) * FLOW_STEPS;
+			+ (inputs[FLOW_INPUT].isConnected() ? inputs[FLOW_INPUT].getVoltage() * 0.1f * params[FLOW_CV_PARAM].getValue() : 0.f), 0.f, 1.f) * FLOW_STEPS;
 		const bool flowMoved = std::fabs(flow - static_cast<float>(mFlowStep)) > 0.75f;
 		if (flowMoved) {
 			mFlowStep = static_cast<int>(std::round(flow));
@@ -2721,17 +2740,23 @@ struct XLimitJIAutotuner : Module {
 
 		// Beat rate from the fader and CV, or from a clock
 		bool beatMoved = false;
-		mBeatClockElapsed += dt;
 		const bool beatClock = mBeatClockMode.load(std::memory_order_relaxed);
-		if (beatClock && mBeatClockIn.process(rescale(inputs[BEAT_INPUT].getVoltage(), 0.1f, 1.f, 0.f, 1.f))) {
-			if (mBeatClockElapsed < 16.0) mBeatClockPeriod = mBeatClockElapsed;
-			mBeatClockElapsed = 0.0;
+		if (beatClock && inputs[BEAT_INPUT].isConnected()) {
+			mBeatClockElapsed += dt;
+			if (mBeatClockIn.process(rescale(inputs[BEAT_INPUT].getVoltage(), 0.1f, 1.f, 0.f, 1.f))) {
+				if (mBeatClockElapsed < 16.0) mBeatClockPeriod = mBeatClockElapsed;
+				mBeatClockElapsed = 0.0;
+			}
+		}
+		else {
+			mBeatClockPeriod = 0.0;
+			mBeatClockElapsed = 1e9;
 		}
 		if (ctrlTick) {
 			float hz = 0.f;
 			if (!beatClock) {
 				hz = vsworld::autotunerBeatHz(clamp(params[BEAT_PARAM].getValue()
-					+ (inputs[BEAT_INPUT].isConnected() ? inputs[BEAT_INPUT].getVoltage() * 0.2f * params[BEAT_CV_PARAM].getValue() : 0.f), 0.f, 1.f));
+					+ (inputs[BEAT_INPUT].isConnected() ? inputs[BEAT_INPUT].getVoltage() / vsworld::AUTOTUNER_BEAT_OCTAVES * params[BEAT_CV_PARAM].getValue() : 0.f), 0.f, 1.f));
 			}
 			else if (mBeatClockPeriod > 1e-3) {
 				const float perClock = vsworld::getAutotunerBeatRatios()[vsworld::autotunerBeatRatioIndex(params[BEAT_PARAM].getValue())].perClock;
@@ -4543,9 +4568,13 @@ struct MirrorReadout : Widget {
 		else if (mIsBeat) {
 			const float hz = mModule ? mModule->mUiBeatHz.load(std::memory_order_relaxed) : 0.f;
 			const bool clocked = mModule && mModule->mBeatClockMode.load(std::memory_order_relaxed);
-			if (clocked) value = vsworld::getAutotunerBeatRatios()[vsworld::autotunerBeatRatioIndex(mModule->params[XLimitJIAutotuner::BEAT_PARAM].getValue())].shortLabel;
-			else value = (hz <= 0.f) ? "off" : string::f((hz < 1.f) ? "%.2f" : "%.1f", hz);
-			hint = clocked ? "clock" : "Hz";
+			value = (hz <= 0.f) ? "off" : string::f((hz < 1.f) ? "%.2f" : "%.1f", hz);
+			hint = "Hz";
+			if (clocked) {
+				const auto& ratio = vsworld::getAutotunerBeatRatios()[vsworld::autotunerBeatRatioIndex(mModule->params[XLimitJIAutotuner::BEAT_PARAM].getValue())];
+				value = ratio.shortLabel;
+				hint = ratio.hint;
+			}
 		}
 		else if (mModule) {
 			const int axis = mModule->mUiMirrorAxis.load(std::memory_order_relaxed);
@@ -4563,7 +4592,45 @@ struct MirrorReadout : Widget {
 	}
 };
 
+// Name of the Beat jack, "Clk" while it takes a clock
+struct BeatJackLabel : Widget {
+	XLimitJIAutotuner* mModule = nullptr;
+	std::shared_ptr<Svg> mSvgs[2][2]; // [dark][clock]
+
+	BeatJackLabel() {
+		box.size = mm2px(Vec(12.f, 4.f));
+		// Same outlines (Arial Bold) as the labels in the panel SVG
+		static const char* paths[2] = {
+			"M3.8780 1.6968H4.4788Q4.6573 1.6968 4.7449 1.7116Q4.8326 1.7265 4.9018 1.7737Q4.9710 1.8208 5.0172 1.8993Q5.0633 1.9777 5.0633 2.0751Q5.0633 2.1808 5.0064 2.2689Q4.9495 2.3571 4.8521 2.4012Q4.9895 2.4412 5.0633 2.5376Q5.1371 2.6340 5.1371 2.7642Q5.1371 2.8667 5.0895 2.9636Q5.0418 3.0605 4.9592 3.1185Q4.8767 3.1764 4.7557 3.1897Q4.6798 3.1979 4.3896 3.2000H3.8780ZM4.1815 1.9470V2.2946H4.3804Q4.5578 2.2946 4.6009 2.2895Q4.6788 2.2802 4.7234 2.2356Q4.7680 2.1910 4.7680 2.1182Q4.7680 2.0485 4.7295 2.0049Q4.6911 1.9613 4.6152 1.9521Q4.5701 1.9470 4.3558 1.9470ZM4.1815 2.5448V2.9467H4.4624Q4.6265 2.9467 4.6706 2.9375Q4.7383 2.9252 4.7808 2.8775Q4.8234 2.8298 4.8234 2.7499Q4.8234 2.6822 4.7906 2.6350Q4.7577 2.5878 4.6957 2.5663Q4.6337 2.5448 4.4265 2.5448ZM6.0220 2.8534 6.3092 2.9016Q6.2538 3.0595 6.1343 3.1421Q6.0149 3.2246 5.8354 3.2246Q5.5514 3.2246 5.4150 3.0390Q5.3073 2.8903 5.3073 2.6637Q5.3073 2.3930 5.4489 2.2397Q5.5904 2.0864 5.8067 2.0864Q6.0497 2.0864 6.1902 2.2469Q6.3307 2.4074 6.3245 2.7386H5.6027Q5.6057 2.8667 5.6724 2.9380Q5.7390 3.0093 5.8385 3.0093Q5.9062 3.0093 5.9523 2.9724Q5.9985 2.9354 6.0220 2.8534ZM6.0385 2.5622Q6.0354 2.4371 5.9739 2.3720Q5.9123 2.3069 5.8241 2.3069Q5.7298 2.3069 5.6683 2.3756Q5.6068 2.4443 5.6078 2.5622ZM6.7747 2.4433 6.5132 2.3961Q6.5573 2.2382 6.6650 2.1623Q6.7726 2.0864 6.9849 2.0864Q7.1777 2.0864 7.2720 2.1321Q7.3663 2.1777 7.4048 2.2479Q7.4432 2.3182 7.4432 2.5058L7.4402 2.8421Q7.4402 2.9857 7.4540 3.0539Q7.4678 3.1221 7.5058 3.2000H7.2207Q7.2094 3.1713 7.1930 3.1149Q7.1859 3.0893 7.1828 3.0811Q7.1090 3.1528 7.0249 3.1887Q6.9408 3.2246 6.8454 3.2246Q6.6773 3.2246 6.5804 3.1333Q6.4835 3.0421 6.4835 2.9026Q6.4835 2.8104 6.5276 2.7381Q6.5717 2.6658 6.6511 2.6273Q6.7306 2.5889 6.8803 2.5602Q7.0823 2.5222 7.1602 2.4894V2.4607Q7.1602 2.3776 7.1192 2.3423Q7.0782 2.3069 6.9644 2.3069Q6.8875 2.3069 6.8444 2.3371Q6.8013 2.3674 6.7747 2.4433ZM7.1602 2.6771Q7.1049 2.6955 6.9849 2.7211Q6.8649 2.7468 6.8280 2.7714Q6.7716 2.8114 6.7716 2.8729Q6.7716 2.9334 6.8167 2.9775Q6.8618 3.0216 6.9316 3.0216Q7.0095 3.0216 7.0802 2.9703Q7.1325 2.9313 7.1490 2.8750Q7.1602 2.8380 7.1602 2.7345ZM8.2266 2.1110V2.3407H8.0298V2.7796Q8.0298 2.9129 8.0354 2.9349Q8.0410 2.9570 8.0610 2.9713Q8.0810 2.9857 8.1097 2.9857Q8.1497 2.9857 8.2256 2.9580L8.2502 3.1815Q8.1497 3.2246 8.0226 3.2246Q7.9447 3.2246 7.8821 3.1985Q7.8196 3.1723 7.7903 3.1308Q7.7611 3.0893 7.7498 3.0185Q7.7406 2.9683 7.7406 2.8155V2.3407H7.6083V2.1110H7.7406V1.8947L8.0298 1.7265V2.1110Z",
+			"M5.4806 2.6473 5.7749 2.7406Q5.7073 2.9867 5.5499 3.1062Q5.3925 3.2256 5.1505 3.2256Q4.8510 3.2256 4.6583 3.0211Q4.4655 2.8165 4.4655 2.4617Q4.4655 2.0864 4.6593 1.8788Q4.8531 1.6711 5.1689 1.6711Q5.4448 1.6711 5.6170 1.8342Q5.7196 1.9306 5.7708 2.1110L5.4704 2.1828Q5.4437 2.0659 5.3591 1.9982Q5.2745 1.9306 5.1535 1.9306Q4.9864 1.9306 4.8823 2.0505Q4.7782 2.1705 4.7782 2.4392Q4.7782 2.7242 4.8808 2.8452Q4.9833 2.9662 5.1474 2.9662Q5.2684 2.9662 5.3555 2.8893Q5.4427 2.8124 5.4806 2.6473ZM6.0333 3.2000V1.6968H6.3215V3.2000ZM6.6065 3.2000V1.6968H6.8947V2.4945L7.2320 2.1110H7.5868L7.2146 2.5089L7.6135 3.2000H7.3028L7.0290 2.7109L6.8947 2.8514V3.2000Z"
+		};
+		for (int dark = 0; dark < 2; dark++) {
+			for (int clock = 0; clock < 2; clock++) {
+				mSvgs[dark][clock] = std::make_shared<Svg>();
+				mSvgs[dark][clock]->loadString(std::string("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"12mm\" height=\"4mm\" viewBox=\"0 0 12 4\"><path d=\"")
+					+ paths[clock] + "\" fill=\"" + (dark ? "#ffffff" : "#000000") + "\" /></svg>");
+			}
+		}
+	}
+
+	void draw(const DrawArgs& args) override {
+		const bool clock = mModule && mModule->mBeatClockMode.load(std::memory_order_relaxed);
+		const bool isDark = XLimitJIAutotuner::resolveDarkTheme(mModule);
+		if (clock) {
+			// The line above the jack reaches up to where the attenuverter was, as above the Mirror gate
+			nvgBeginPath(args.vg);
+			nvgRect(args.vg, mm2px(5.84f), mm2px(-19.4f), mm2px(0.32f), mm2px(3.6f));
+			nvgFillColor(args.vg, isDark ? nvgRGBA(0xaa, 0x00, 0xff, 158) : nvgRGBA(0x44, 0x44, 0x44, 158));
+			nvgFill(args.vg);
+		}
+		const auto& svg = mSvgs[isDark][clock];
+		if (svg->handle) window::svgDraw(args.vg, svg->handle);
+	}
+};
+
 struct XLimitJIAutotunerWidget : ModuleWidget {
+	ParamWidget* mBeatTrimpot = nullptr;
+
 	using Slider = vsworld::VsSlider<XLimitJIAutotuner>;
 
 	XLimitJIAutotunerWidget(XLimitJIAutotuner* module) {
@@ -4647,6 +4714,10 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		// === Column 4 (x = 212.0..239.3 mm): how a chord follows the last one, and how it beats ===
 		addFader(219.3f, M::FLOW_PARAM, M::FLOW_CV_PARAM, M::FLOW_INPUT, nvgRGB(110, 240, 190), nvgRGB(20, 175, 125), 0.f, 5);
 		addFader(232.0f, M::BEAT_PARAM, M::BEAT_CV_PARAM, M::BEAT_INPUT, nvgRGB(255, 130, 175), nvgRGB(225, 60, 120), 0.f, 9);
+		mBeatTrimpot = getParam(M::BEAT_CV_PARAM); // Only for CV, hidden while the jack takes a clock
+		auto* beatLabel = createWidget<BeatJackLabel>(mm2px(Vec(232.0f - 6.0f, 90.0f)));
+		beatLabel->mModule = module;
+		addChild(beatLabel);
 
 		// === Bottom Row (y = 100.0..122.5 mm) ===
 		// Under Col 1 (4.6..84.0): In Box (V/Oct, Gate, Root) + Guess/Remap controls
@@ -4681,6 +4752,11 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		if (auto* m = getModule<XLimitJIAutotuner>()) {
 			// The fader clicks into the 12 positions while the axis is quantized
 			m->paramQuantities[XLimitJIAutotuner::MIRROR_AXIS_PARAM]->snapEnabled = m->axisIsQuantized() && m->mAxisEquaveOct.load(std::memory_order_relaxed) == 1.0;
+			const bool beatClock = m->mBeatClockMode.load(std::memory_order_relaxed);
+			if (mBeatTrimpot->isVisible() == beatClock) {
+				mBeatTrimpot->setVisible(!beatClock);
+				m->inputInfos[XLimitJIAutotuner::BEAT_INPUT]->name = beatClock ? "Beat clock (one pulse = 1/4)" : "Beat CV (1V/Oct at 100 %)";
+			}
 		}
 		ModuleWidget::step();
 	}
@@ -4714,9 +4790,9 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 			}
 		));
 
-		menu->addChild(createSubmenuItem("Beat CV input", module->mBeatClockMode.load(std::memory_order_relaxed) ? "Clock" : "CV",
+		menu->addChild(createSubmenuItem("Beat input", module->mBeatClockMode.load(std::memory_order_relaxed) ? "Clock" : "CV",
 			[=](Menu* subMenu) {
-				static const char* labels[2] = {"CV (±5 V, adds to the fader)", "Clock (the fader picks the ratio)"};
+				static const char* labels[2] = {"CV (1V/Oct at 100 %, adds to the fader)", "Clock (the fader picks a note value)"};
 				for (int i = 0; i < 2; i++) {
 					subMenu->addChild(createCheckMenuItem(labels[i], "",
 						[=]() { return module->mBeatClockMode.load(std::memory_order_relaxed) == (i == 1); },

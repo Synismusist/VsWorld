@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdlib>
+#include <cctype>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -273,27 +275,81 @@ inline void assignMirroredClasses(int n, const double* from, const double* to, d
 	for (int i = 0; i < nf; i++) assigned[f[i]] = t[(i + bestRot) % nf];
 }
 
+static constexpr float AUTOTUNER_BEAT_OCTAVES = 6.6438562f; // log2(10 Hz / 0.1 Hz), the whole way of the Beat fader
+
 // Beat fader -> 0.1 .. 10 Hz
 inline float autotunerBeatHz(float x) {
 	return (x < 0.005f) ? 0.f : 0.1f * std::pow(100.f, std::min(1.f, x));
 }
 
+// Note values for the Beat fader while a clock is patched, from slow to fast. One clock pulse is a quarter note.
 struct AutotunerBeatRatio {
 	const char* label;
 	const char* shortLabel;
+	const char* hint;
 	float perClock;
 };
 
-inline const std::array<AutotunerBeatRatio, 9>& getAutotunerBeatRatios() {
-	static const std::array<AutotunerBeatRatio, 9> ratios{{
-		{"off", "off", 0.f}, {"clock / 16", "/16", 1.f / 16.f}, {"clock / 8", "/8", 1.f / 8.f}, {"clock / 4", "/4", 1.f / 4.f}, {"clock / 2", "/2", 1.f / 2.f},
-		{"clock x 1", "x1", 1.f}, {"clock x 2", "x2", 2.f}, {"clock x 3", "x3", 3.f}, {"clock x 4", "x4", 4.f}
+static constexpr int NUM_AUTOTUNER_BEAT_RATIOS = 18;
+
+inline const std::array<AutotunerBeatRatio, NUM_AUTOTUNER_BEAT_RATIOS>& getAutotunerBeatRatios() {
+	static const std::array<AutotunerBeatRatio, NUM_AUTOTUNER_BEAT_RATIOS> ratios{{
+		{"off", "off", "clock", 0.f},
+		{"4 bars", "4 bars", "clock", 1.f / 16.f},
+		{"2 bars", "2 bars", "clock", 1.f / 8.f},
+		{"1/1 dotted", "1/1.", "dotted", 1.f / 6.f},
+		{"1/1", "1/1", "clock", 1.f / 4.f},
+		{"1/2 dotted", "1/2.", "dotted", 1.f / 3.f},
+		{"1/1 triplet", "1/1T", "triplet", 3.f / 8.f},
+		{"1/2", "1/2", "clock", 1.f / 2.f},
+		{"1/4 dotted", "1/4.", "dotted", 2.f / 3.f},
+		{"1/2 triplet", "1/2T", "triplet", 3.f / 4.f},
+		{"1/4 (once per clock)", "1/4", "clock", 1.f},
+		{"1/8 dotted", "1/8.", "dotted", 4.f / 3.f},
+		{"1/4 triplet", "1/4T", "triplet", 3.f / 2.f},
+		{"1/8", "1/8", "clock", 2.f},
+		{"1/16 dotted", "1/16.", "dotted", 8.f / 3.f},
+		{"1/8 triplet", "1/8T", "triplet", 3.f},
+		{"1/16", "1/16", "clock", 4.f},
+		{"1/16 triplet", "1/16T", "triplet", 6.f}
 	}};
 	return ratios;
 }
 
 inline int autotunerBeatRatioIndex(float x) {
-	return static_cast<int>(std::round(std::max(0.f, std::min(1.f, x)) * 8.f));
+	return static_cast<int>(std::round(std::max(0.f, std::min(1.f, x)) * (NUM_AUTOTUNER_BEAT_RATIOS - 1)));
+}
+
+// Lower case, without spaces, decimal comma -> point
+inline std::string normalizeTypedValue(const std::string& text) {
+	std::string t;
+	for (char c : text) {
+		if (c == ',') t += '.';
+		else if (!std::isspace(static_cast<unsigned char>(c))) t += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	}
+	return t;
+}
+
+// Value typed for the Beat fader: a rate in Hz, or a note value (1/8, 1/8. or 1/8d, 1/8T) while it takes a clock.
+// Returns the fader position, or -1 if the text makes no sense.
+inline float parseAutotunerBeat(const std::string& text, bool clock) {
+	const std::string t = normalizeTypedValue(text);
+	if (t == "off") return 0.f;
+	if (clock) {
+		const auto& ratios = getAutotunerBeatRatios();
+		for (int i = 0; i < NUM_AUTOTUNER_BEAT_RATIOS; i++) {
+			const std::string name = normalizeTypedValue(ratios[i].shortLabel);
+			if (t == name || t == normalizeTypedValue(ratios[i].label) || (name.back() == '.' && t == name.substr(0, name.size() - 1) + "d")) {
+				return static_cast<float>(i) / (NUM_AUTOTUNER_BEAT_RATIOS - 1);
+			}
+		}
+		return -1.f;
+	}
+	char* end = nullptr;
+	const float hz = std::strtof(t.c_str(), &end);
+	if (end == t.c_str() || !std::isfinite(hz) || (*end && std::string(end) != "hz")) return -1.f;
+	if (hz <= 0.f) return 0.f;
+	return std::max(0.005f, std::min(1.f, std::log2(hz / 0.1f) / AUTOTUNER_BEAT_OCTAVES)); // Below 0.005 is off
 }
 
 // Pitch offset that makes a pure interval m/n above the reference beat at beatHz. The nth partial of this voice meets the

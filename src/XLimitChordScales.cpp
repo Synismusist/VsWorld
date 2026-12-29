@@ -534,14 +534,14 @@ struct XLimitChordScales : Module {
 		configInput(RST_INPUT, "Reset (returns to step 1)");
 		configInput(MELODY_INPUT, "Melody V/Oct (polyphonic, quantized; unplug for generative melody)");
 		configInput(TRSP_CV_INPUT, "Transpose CV (1V/Oct shifts progression)");
-		configInput(PROB_CV_INPUT, "Stage Probability CV (±5 V)");
-		configInput(WANDER_CV_INPUT, "Harmonic Wander CV (±5 V)");
+		configInput(PROB_CV_INPUT, "Stage Probability CV (±10 V)");
+		configInput(WANDER_CV_INPUT, "Harmonic Wander CV (±10 V)");
 		configInput(SEED_CV_INPUT, "Seed Offset CV (0..10 V shifts deterministic seed)");
 		configInput(SCENE_TRIG_INPUT, "Scene Toggle Trigger (switches Scene A <-> B)");
 		configInput(ROT_TRIG_INPUT, "Rotate Trigger (shifts progression right by 1 step)");
-		configInput(SLEEP_CV_INPUT, "Organic Sleep CV (±5 V)");
-		configInput(SLIDE_CV_INPUT, "Microtonal Slide CV (±5 V)");
-		configInput(RATCHET_CV_INPUT, "Ratchet Probability CV (±5 V)");
+		configInput(SLEEP_CV_INPUT, "Organic Sleep CV (±10 V)");
+		configInput(SLIDE_CV_INPUT, "Microtonal Slide CV (±10 V)");
+		configInput(RATCHET_CV_INPUT, "Ratchet Probability CV (±10 V)");
 
 		configOutput(CHORD_OUTPUT, "Voice-Led Chord V/Oct (polyphonic)");
 		configOutput(MELODY_OUTPUT, "Quantized / Generative Melody V/Oct (polyphonic)");
@@ -1056,10 +1056,10 @@ struct XLimitChordScales : Module {
 
 			// Generative Control Center values + bipolar attenuverted CV modulation (evaluated at 1.5 kHz ctrlTick!)
 			mCachedProbCv = inputs[PROB_CV_INPUT].isConnected()
-				? (inputs[PROB_CV_INPUT].getVoltage() * 0.2f * params[PROB_CV_ATTEN_PARAM].getValue())
+				? (inputs[PROB_CV_INPUT].getVoltage() * 0.1f * params[PROB_CV_ATTEN_PARAM].getValue())
 				: 0.f;
 			const float wanderCv = inputs[WANDER_CV_INPUT].isConnected()
-				? (inputs[WANDER_CV_INPUT].getVoltage() * 0.2f * params[WANDER_CV_ATTEN_PARAM].getValue())
+				? (inputs[WANDER_CV_INPUT].getVoltage() * 0.1f * params[WANDER_CV_ATTEN_PARAM].getValue())
 				: 0.f;
 			mCachedEffWander = clamp(params[WANDER_PARAM].getValue() + wanderCv, 0.f, 1.f);
 			mCachedMotion = clamp(params[MOTION_PARAM].getValue(), 0.f, 1.f);
@@ -1069,12 +1069,12 @@ struct XLimitChordScales : Module {
 			const int polyPreset = clamp(static_cast<int>(std::round(params[POLY_LEN_PARAM].getValue())), 0, NUM_POLY_PRESETS - 1);
 			mCachedPolyLen = POLY_LEN_PRESETS[polyPreset];
 			const float sleepCv = inputs[SLEEP_CV_INPUT].isConnected()
-				? (inputs[SLEEP_CV_INPUT].getVoltage() * 0.2f * params[SLEEP_CV_ATTEN_PARAM].getValue())
+				? (inputs[SLEEP_CV_INPUT].getVoltage() * 0.1f * params[SLEEP_CV_ATTEN_PARAM].getValue())
 				: 0.f;
 			mCachedSleepAmt = clamp(params[SLEEP_PARAM].getValue() + sleepCv, 0.f, 1.f);
 			mCachedMelClkMode = clamp(static_cast<int>(std::round(params[MEL_CLK_PARAM].getValue())), 0, NUM_MCLK_MODES - 1);
 			const float slideCv = inputs[SLIDE_CV_INPUT].isConnected()
-				? (inputs[SLIDE_CV_INPUT].getVoltage() * 0.05f * params[SLIDE_CV_ATTEN_PARAM].getValue())
+				? (inputs[SLIDE_CV_INPUT].getVoltage() * 0.025f * params[SLIDE_CV_ATTEN_PARAM].getValue())
 				: 0.f;
 			mCachedSlideSec = clamp(params[SLIDE_PARAM].getValue() + slideCv, 0.f, 0.25f);
 			if (std::fabs(mCachedSlideSec - mLastSlewSlideSec) > 1e-4f || args.sampleTime != mLastSlewSampleTime) {
@@ -1083,7 +1083,7 @@ struct XLimitChordScales : Module {
 				mLastSlewSampleTime = args.sampleTime;
 			}
 			const float ratchetCv = inputs[RATCHET_CV_INPUT].isConnected()
-				? (inputs[RATCHET_CV_INPUT].getVoltage() * 0.2f * params[RATCHET_CV_ATTEN_PARAM].getValue())
+				? (inputs[RATCHET_CV_INPUT].getVoltage() * 0.1f * params[RATCHET_CV_ATTEN_PARAM].getValue())
 				: 0.f;
 			mCachedRatchetProb = clamp(params[RATCHET_PARAM].getValue() + ratchetCv, 0.f, 1.f);
 			mCachedHarmonicLock = (params[HARMONIC_LOCK_PARAM].getValue() >= 0.5f);

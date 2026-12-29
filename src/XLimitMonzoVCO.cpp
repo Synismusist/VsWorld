@@ -533,30 +533,30 @@ struct XLimitMonzoVCO : Module {
 		lights[STORE_B_LIGHT].setBrightness(0.f);
 
 		configInput(VOCT_INPUT, "V/Oct (normalled from linked Autotuner / Chord Scales when unplugged)");
-		configInput(TILT_CV_INPUT, "Tilt CV (±5 V)");
-		configInput(SPREAD_CV_INPUT, "Spread CV (±5 V)");
+		configInput(TILT_CV_INPUT, "Tilt CV (±10 V)");
+		configInput(SPREAD_CV_INPUT, "Spread CV (±10 V)");
 		configInput(GATE_INPUT, "Polyphonic Gate (De-Rough & Pluck Decay; normalled from linked module)");
 		configInput(SYNC_INPUT, "Phase-Reset Sync (resets partial phases on rising edge)");
 		configInput(FM_INPUT, "FM / Phase Mod Input (unplug for automatic Self-PM Feedback via FM ±)");
-		configInput(PARTIALS_CV_INPUT, "Partials CV (±5 V)");
-		configInput(TENNEY_CV_INPUT, "Tenney Simplicity Bias CV (±5 V)");
+		configInput(PARTIALS_CV_INPUT, "Partials CV (±10 V)");
+		configInput(TENNEY_CV_INPUT, "Tenney Simplicity Bias CV (±10 V)");
 		configInput(DEROUGH_CV_INPUT, "De-Rough Gate/CV (>= 1V enables, <= 0.1V disables; overrides toggle)");
-		configInput(FORMANT_CV_INPUT, "Formant Center CV (±5 V)");
-		configInput(STRETCH_CV_INPUT, "Inharmonic Stretch CV (±5 V)");
-		configInput(PRIME_CV_INPUT, "Prime-Limit Color CV (±5 V)");
-		configInput(WIDTH_CV_INPUT, "Spectral Stereo Width CV (±5 V)");
-		configInput(DECAY_CV_INPUT, "Spectral Decay CV (±5 V)");
-		configInput(MORPH_CV_INPUT, "Timbre A <-> B Morph CV (±5 V)");
-		configInput(FOLD_CV_INPUT, "Wavefolder CV (±5 V)");
-		configInput(RESO_CV_INPUT, "Formant Resonance CV (±5 V)");
-		configInput(DRIFT_CV_INPUT, "Upper-Partial Drift CV (±5 V)");
-		configInput(ATTACK_CV_INPUT, "Spectral Attack CV (±5 V)");
-		configInput(BREATH_CV_INPUT, "Organic Breath CV (±5 V)");
-		configInput(DAMP_CV_INPUT, "High-Partial Damp CV (±5 V)");
-		configInput(SUB_CV_INPUT, "Equave Sub Level CV (±5 V)");
-		configInput(SUPER_CV_INPUT, "Supersaw CV (±5 V)");
-		configInput(VOICES_CV_INPUT, "Supersaw Voices CV (±5 V)");
-		configInput(DETUNE_CV_INPUT, "Supersaw Spacing CV (±5 V)");
+		configInput(FORMANT_CV_INPUT, "Formant Center CV (±10 V)");
+		configInput(STRETCH_CV_INPUT, "Inharmonic Stretch CV (±10 V)");
+		configInput(PRIME_CV_INPUT, "Prime-Limit Color CV (±10 V)");
+		configInput(WIDTH_CV_INPUT, "Spectral Stereo Width CV (±10 V)");
+		configInput(DECAY_CV_INPUT, "Spectral Decay CV (±10 V)");
+		configInput(MORPH_CV_INPUT, "Timbre A <-> B Morph CV (±10 V)");
+		configInput(FOLD_CV_INPUT, "Wavefolder CV (±10 V)");
+		configInput(RESO_CV_INPUT, "Formant Resonance CV (±10 V)");
+		configInput(DRIFT_CV_INPUT, "Upper-Partial Drift CV (±10 V)");
+		configInput(ATTACK_CV_INPUT, "Spectral Attack CV (±10 V)");
+		configInput(BREATH_CV_INPUT, "Organic Breath CV (±10 V)");
+		configInput(DAMP_CV_INPUT, "High-Partial Damp CV (±10 V)");
+		configInput(SUB_CV_INPUT, "Equave Sub Level CV (±10 V)");
+		configInput(SUPER_CV_INPUT, "Supersaw CV (±10 V)");
+		configInput(VOICES_CV_INPUT, "Supersaw Voices CV (±10 V)");
+		configInput(DETUNE_CV_INPUT, "Supersaw Spacing CV (±10 V)");
 
 		configOutput(POLY_OUTPUT, "Polyphonic Left / Mono Audio");
 		configOutput(MIX_OUTPUT, "Stereo Mix Left / Mono Audio");
@@ -1498,7 +1498,7 @@ struct XLimitMonzoVCO : Module {
 
 		float morphAmt = params[MORPH_PARAM].getValue();
 		if (inputs[MORPH_CV_INPUT].isConnected()) {
-			morphAmt = clamp(morphAmt + inputs[MORPH_CV_INPUT].getVoltage() * (0.2f * params[MORPH_CV_PARAM].getValue()), 0.f, 1.f);
+			morphAmt = clamp(morphAmt + inputs[MORPH_CV_INPUT].getVoltage() * (0.1f * params[MORPH_CV_PARAM].getValue()), 0.f, 1.f);
 		}
 
 		// Unified continuous A <-> B Morph + live panel delta (ZERO jump at Morph=0% or 100%, live knobs stay active!)
@@ -1608,7 +1608,7 @@ struct XLimitMonzoVCO : Module {
 
 		float decayAmt = params[DECAY_PARAM].getValue();
 		if (inputs[DECAY_CV_INPUT].isConnected()) {
-			decayAmt = clamp(decayAmt + inputs[DECAY_CV_INPUT].getVoltage() * (0.2f * params[DECAY_CV_PARAM].getValue()), 0.f, 1.f);
+			decayAmt = clamp(decayAmt + inputs[DECAY_CV_INPUT].getVoltage() * (0.1f * params[DECAY_CV_PARAM].getValue()), 0.f, 1.f);
 		}
 
 		// Store A / B LED feedback: true 0%..100% Morph mix + bright flash on capture
@@ -1625,27 +1625,27 @@ struct XLimitMonzoVCO : Module {
 		const float cvTenney = inputs[TENNEY_CV_INPUT].isConnected()
 			? (inputs[TENNEY_CV_INPUT].getVoltage() * (0.1f * params[TENNEY_CV_PARAM].getValue())) : 0.f;
 		const float cvFormant = inputs[FORMANT_CV_INPUT].isConnected()
-			? (inputs[FORMANT_CV_INPUT].getVoltage() * (0.2f * params[FORMANT_CV_PARAM].getValue())) : 0.f;
+			? (inputs[FORMANT_CV_INPUT].getVoltage() * (0.1f * params[FORMANT_CV_PARAM].getValue())) : 0.f;
 		const float cvReso = inputs[RESO_CV_INPUT].isConnected()
-			? (inputs[RESO_CV_INPUT].getVoltage() * (0.2f * params[RESO_CV_PARAM].getValue())) : 0.f;
+			? (inputs[RESO_CV_INPUT].getVoltage() * (0.1f * params[RESO_CV_PARAM].getValue())) : 0.f;
 		const float cvStretch = inputs[STRETCH_CV_INPUT].isConnected()
-			? (inputs[STRETCH_CV_INPUT].getVoltage() * (0.2f * params[STRETCH_CV_PARAM].getValue())) : 0.f;
+			? (inputs[STRETCH_CV_INPUT].getVoltage() * (0.1f * params[STRETCH_CV_PARAM].getValue())) : 0.f;
 		const float cvPrime = inputs[PRIME_CV_INPUT].isConnected()
-			? (inputs[PRIME_CV_INPUT].getVoltage() * (0.2f * params[PRIME_CV_PARAM].getValue())) : 0.f;
+			? (inputs[PRIME_CV_INPUT].getVoltage() * (0.1f * params[PRIME_CV_PARAM].getValue())) : 0.f;
 		const float cvWidth = inputs[WIDTH_CV_INPUT].isConnected()
-			? (inputs[WIDTH_CV_INPUT].getVoltage() * (0.2f * params[WIDTH_CV_PARAM].getValue())) : 0.f;
+			? (inputs[WIDTH_CV_INPUT].getVoltage() * (0.1f * params[WIDTH_CV_PARAM].getValue())) : 0.f;
 		const float cvDrift = inputs[DRIFT_CV_INPUT].isConnected()
-			? (inputs[DRIFT_CV_INPUT].getVoltage() * (0.2f * params[DRIFT_CV_PARAM].getValue())) : 0.f;
+			? (inputs[DRIFT_CV_INPUT].getVoltage() * (0.1f * params[DRIFT_CV_PARAM].getValue())) : 0.f;
 		const float cvFold = inputs[FOLD_CV_INPUT].isConnected()
-			? (inputs[FOLD_CV_INPUT].getVoltage() * (0.2f * params[FOLD_CV_PARAM].getValue())) : 0.f;
+			? (inputs[FOLD_CV_INPUT].getVoltage() * (0.1f * params[FOLD_CV_PARAM].getValue())) : 0.f;
 		const float cvAttack = inputs[ATTACK_CV_INPUT].isConnected()
-			? (inputs[ATTACK_CV_INPUT].getVoltage() * (0.2f * params[ATTACK_CV_PARAM].getValue())) : 0.f;
+			? (inputs[ATTACK_CV_INPUT].getVoltage() * (0.1f * params[ATTACK_CV_PARAM].getValue())) : 0.f;
 		const float cvDamp = inputs[DAMP_CV_INPUT].isConnected()
-			? (inputs[DAMP_CV_INPUT].getVoltage() * (0.2f * params[DAMP_CV_PARAM].getValue())) : 0.f;
+			? (inputs[DAMP_CV_INPUT].getVoltage() * (0.1f * params[DAMP_CV_PARAM].getValue())) : 0.f;
 		const float cvBreath = inputs[BREATH_CV_INPUT].isConnected()
-			? (inputs[BREATH_CV_INPUT].getVoltage() * (0.2f * params[BREATH_CV_PARAM].getValue())) : 0.f;
+			? (inputs[BREATH_CV_INPUT].getVoltage() * (0.1f * params[BREATH_CV_PARAM].getValue())) : 0.f;
 		const float cvSub = inputs[SUB_CV_INPUT].isConnected()
-			? (inputs[SUB_CV_INPUT].getVoltage() * (0.2f * params[SUB_CV_PARAM].getValue())) : 0.f;
+			? (inputs[SUB_CV_INPUT].getVoltage() * (0.1f * params[SUB_CV_PARAM].getValue())) : 0.f;
 
 		const float tilt = clamp(eff.tilt + cvTilt, 0.2f, 2.5f);
 		const float tenneyBias = clamp(eff.tenneyBias + cvTenney, 0.f, 1.f);
@@ -1679,7 +1679,7 @@ struct XLimitMonzoVCO : Module {
 		mEffAttack = attack;
 		mEffBreath = breath;
 		auto superCv = [&](int input, int att) {
-			return inputs[input].isConnected() ? inputs[input].getVoltage() * 0.2f * params[att].getValue() : 0.f;
+			return inputs[input].isConnected() ? inputs[input].getVoltage() * 0.1f * params[att].getValue() : 0.f;
 		};
 		mEffSuper = clamp(eff.superAmt + superCv(SUPER_CV_INPUT, SUPER_CV_PARAM), 0.f, 1.f);
 		mEffSuperVoices = static_cast<int>(std::round(clamp(eff.superVoices + 15.f * superCv(VOICES_CV_INPUT, VOICES_CV_PARAM), 1.f, 16.f)));
