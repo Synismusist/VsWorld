@@ -273,6 +273,51 @@ inline void assignMirroredClasses(int n, const double* from, const double* to, d
 	for (int i = 0; i < nf; i++) assigned[f[i]] = t[(i + bestRot) % nf];
 }
 
+// Beat fader -> 0.1 .. 10 Hz
+inline float autotunerBeatHz(float x) {
+	return (x < 0.005f) ? 0.f : 0.1f * std::pow(100.f, std::min(1.f, x));
+}
+
+struct AutotunerBeatRatio {
+	const char* label;
+	const char* shortLabel;
+	float perClock;
+};
+
+inline const std::array<AutotunerBeatRatio, 9>& getAutotunerBeatRatios() {
+	static const std::array<AutotunerBeatRatio, 9> ratios{{
+		{"off", "off", 0.f}, {"clock / 16", "/16", 1.f / 16.f}, {"clock / 8", "/8", 1.f / 8.f}, {"clock / 4", "/4", 1.f / 4.f}, {"clock / 2", "/2", 1.f / 2.f},
+		{"clock x 1", "x1", 1.f}, {"clock x 2", "x2", 2.f}, {"clock x 3", "x3", 3.f}, {"clock x 4", "x4", 4.f}
+	}};
+	return ratios;
+}
+
+inline int autotunerBeatRatioIndex(float x) {
+	return static_cast<int>(std::round(std::max(0.f, std::min(1.f, x)) * 8.f));
+}
+
+// Pitch offset that makes a pure interval m/n above the reference beat at beatHz. The nth partial of this voice meets the
+// mth partial of the reference, so the voice has to be beatHz / n sharp: every interval then beats at the same rate.
+// diffExp: prime exponents relative to the reference voice, pitchDiff: in octaves. Equaves that are missing in the
+// exponents (ignored by the metric, or added by the mirror voicing) are found in the pitch.
+inline double autotunerBeatOffsetOct(double beatHz, double pitchV, double pitchDiff,
+	const int* primes, const int* diffExp, int numPrimes, int equavePrime) {
+	const int equave = (equavePrime > 1) ? equavePrime : 2;
+	double rest = pitchDiff;
+	double equaves = 0.0;
+	double denominator = 1.0;
+	for (int p = 0; p < numPrimes; p++) {
+		rest -= diffExp[p] * std::log2(static_cast<double>(primes[p]));
+		if (primes[p] == equave) equaves += diffExp[p];
+		else if (diffExp[p] < 0) denominator *= std::pow(static_cast<double>(primes[p]), -diffExp[p]);
+	}
+	equaves += std::round(rest / std::log2(static_cast<double>(equave)));
+	if (equaves < 0.0) denominator *= std::pow(static_cast<double>(equave), -equaves);
+	const double freq = 261.6255653 * std::exp2(pitchV);
+	// Very low voices would need audible mistuning for fast beats
+	return std::min(50.0 / 1200.0, std::log2(1.0 + beatHz / (denominator * freq)));
+}
+
 // Export the currently active 1-equave tuning circle angles to a standard Scala (.scl) file.
 inline bool exportTuningToScalaFile(
 	const std::string& path,

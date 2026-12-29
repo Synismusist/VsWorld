@@ -123,6 +123,8 @@ struct XLimitJIAutotuner : Module {
 		FLOW_PARAM,
 		FLOW_CV_PARAM,
 		MIRROR_VOICING_PARAM,
+		BEAT_PARAM,
+		BEAT_CV_PARAM,
 		PARAMS_LEN
 	};
 	enum InputId {
@@ -138,15 +140,16 @@ struct XLimitJIAutotuner : Module {
 		MIRROR_AXIS_INPUT,
 		MIRROR_PRIME_INPUT,
 		FLOW_INPUT,
+		BEAT_INPUT, // CV or clock, see mBeatClockMode
 		INPUTS_LEN
 	};
 	enum OutputId {
 		VOUT_OUTPUT,
 
 		// Harmonic Intelligence outputs (strictly appended!)
-		OLD_TRIG_OUTPUT, // OLD_* are no longer used, they only keep the ids of saved patches stable
+		TRIG_OUTPUT,
 		VROOT_OUTPUT,
-		OLD_HD_OUTPUT,
+		OLD_HD_OUTPUT, // OLD_* are no longer used, they only keep the ids of saved patches stable
 		OLD_ERROR_OUTPUT,
 		OLD_DRIFT_OUTPUT,
 		OUTPUTS_LEN
@@ -264,6 +267,22 @@ struct XLimitJIAutotuner : Module {
 	uint64_t mFlowTableVer = 0;
 	std::atomic<bool> mUiFlowOn{false};
 	std::atomic<float> mUiFlowHd{-1.f}; // Average distance of a note to the last chord, -1 = no chord yet
+
+	// Trig: fires when a voice jumps to another ratio
+	std::array<dsp::PulseGenerator, PORT_MAX_CHANNELS> mTrigPulses{};
+	std::array<double, PORT_MAX_CHANNELS> mTrigPitch{}; // Last pitch of every voice, relative to the root
+
+	// Beat: detunes the pure chord so that every note beats against the lowest one at the same rate
+	std::atomic<bool> mBeatClockMode{false};
+	dsp::SchmittTrigger mBeatClockIn{};
+	double mBeatClockPeriod = 0.0;
+	double mBeatClockElapsed = 1e9;
+	float mBeatHz = 0.f;
+	std::array<double, PORT_MAX_CHANNELS> mBeatOct{};
+	double mBeatRefV = 0.0; // Lowest note when the chord was placed
+	std::array<int16_t, MAX_UNIQUE_PRIMES> mBeatRefExp{};
+	bool mBeatStale = false;
+	std::atomic<float> mUiBeatHz{0.f};
 
 	int mVoltageListZeroIdx = 0;
 
@@ -489,6 +508,16 @@ struct XLimitJIAutotuner : Module {
 			return m->mirrorAxisText(axis, near, vsworld::FOLLOW_OFF) + " (" + m->mirrorAxisHint(axis, near, vsworld::FOLLOW_OFF) + ")";
 		}
 	};
+	struct BeatQuantity : ParamQuantity {
+		std::string getDisplayValueString() override {
+			if (static_cast<XLimitJIAutotuner*>(module)->mBeatClockMode.load(std::memory_order_relaxed)) {
+				return vsworld::getAutotunerBeatRatios()[vsworld::autotunerBeatRatioIndex(getValue())].label;
+			}
+			const float hz = vsworld::autotunerBeatHz(getValue());
+			return (hz <= 0.f) ? "off" : string::f("%.2f Hz", hz);
+		}
+	};
+
 	struct MirrorPrimeQuantity : ParamQuantity {
 		std::string getDisplayValueString() override {
 			return static_cast<XLimitJIAutotuner*>(module)->mirrorPrimeText(static_cast<int>(std::round(getValue())));
@@ -588,11 +617,15 @@ struct XLimitJIAutotuner : Module {
 		configParam(FLOW_PARAM, 0.f, 1.f, 0.f, "Flow (keeps the tuning close to the last chord)", "%", 0.f, 100.f);
 		configParam(FLOW_CV_PARAM, -1.f, 1.f, 0.f, "Flow CV Attenuverter", "%", 0.f, 100.f);
 		configInput(FLOW_INPUT, "Flow CV (±5 V)");
+		configParam<BeatQuantity>(BEAT_PARAM, 0.f, 1.f, 0.f, "Beat (rate at which the pure chord beats)");
+		configParam(BEAT_CV_PARAM, -1.f, 1.f, 0.f, "Beat CV Attenuverter", "%", 0.f, 100.f);
+		configInput(BEAT_INPUT, "Beat CV (±5 V) or clock (right-click menu)");
 		configInput(OLD_AB_TRIG_INPUT, "(no longer used)");
 
 		configOutput(VOUT_OUTPUT, "V/Oct (Tuned X-Limit JI)");
+		configOutput(TRIG_OUTPUT, "Trigger when a voice changes its ratio (poly, 10 V, 10 ms)");
 		configOutput(VROOT_OUTPUT, "Automatic Virtual Chord Fundamental (Mono V/Oct)");
-		for (int o : {OLD_TRIG_OUTPUT, OLD_HD_OUTPUT, OLD_ERROR_OUTPUT, OLD_DRIFT_OUTPUT}) configOutput(o, "(no longer used)");
+		for (int o : {OLD_HD_OUTPUT, OLD_ERROR_OUTPUT, OLD_DRIFT_OUTPUT}) configOutput(o, "(no longer used)");
 
 		configBypass(VIN_INPUT, VOUT_OUTPUT);
 
@@ -732,6 +765,8 @@ struct XLimitJIAutotuner : Module {
 		mHasTriadAxis = false;
 		mFlowLast.count = 0;
 		mFlowNow.count = 0;
+		mBeatClockMode.store(false, std::memory_order_relaxed);
+		mBeatClockPeriod = 0.0;
 		mUiFlowHd.store(-1.f, std::memory_order_relaxed);
 		mForceParamCheck.store(true, std::memory_order_release);
 		mOutOfMemory = false;
@@ -746,6 +781,7 @@ struct XLimitJIAutotuner : Module {
 		json_object_set_new(rootJ, "monzoLimit", json_integer(getMonzoLimitIndex()));
 		json_object_set_new(rootJ, "tenneyMetric", json_integer(getTenneyMetric()));
 		json_object_set_new(rootJ, "mirrorFollow", json_integer(mMirrorFollow.load(std::memory_order_relaxed)));
+		json_object_set_new(rootJ, "beatClock", json_boolean(mBeatClockMode.load(std::memory_order_relaxed)));
 		json_t* mJ = json_array();
 		{
 			std::lock_guard<std::mutex> lock(mDisplayMutex);
@@ -766,6 +802,9 @@ struct XLimitJIAutotuner : Module {
 		}
 		if (json_t* fJ = json_object_get(rootJ, "mirrorFollow")) {
 			mMirrorFollow.store(clamp(static_cast<int>(json_integer_value(fJ)), 0, vsworld::NUM_MIRROR_FOLLOWS - 1), std::memory_order_relaxed);
+		}
+		if (json_t* bJ = json_object_get(rootJ, "beatClock")) {
+			mBeatClockMode.store(json_boolean_value(bJ), std::memory_order_relaxed);
 		}
 		// Older patches kept the voicing here, now it is a parameter
 		if (json_t* vJ = json_object_get(rootJ, "mirrorVoicing")) {
@@ -2024,6 +2063,34 @@ struct XLimitJIAutotuner : Module {
 		}
 	}
 
+	// A new chord or a new lowest note: everything beats against that one. Afterwards it stays the reference,
+	// letting go of it must not move the notes that are still held.
+	void findBeatReference(int activeCount, const std::array<int, PORT_MAX_CHANNELS>& activeIdx) {
+		if (activeCount <= 0) return;
+		int ref = activeIdx[0];
+		for (int i = 1; i < activeCount; i++) {
+			if (mPlacedV[activeIdx[i]] < mPlacedV[ref]) ref = activeIdx[i];
+		}
+		mBeatRefV = mPlacedV[ref];
+		mBeatRefExp = mPlacedExps[ref];
+	}
+
+	void updateBeatOffsets(int activeCount, const std::array<int, PORT_MAX_CHANNELS>& activeIdx) {
+		if (mBeatHz <= 0.f) {
+			mBeatOct.fill(0.0);
+			return;
+		}
+		const int equavePrime = vsworld::ignoredPrimeForTenneyMetric(getTenneyMetric());
+		for (int i = 0; i < activeCount; i++) { // Release tails keep beating
+			const int c = activeIdx[i];
+			const double diffV = mPlacedV[c] - mBeatRefV;
+			std::array<int, MAX_UNIQUE_PRIMES> diff{};
+			for (int p = 0; p < mNumPrimes; p++) diff[p] = static_cast<int>(mPlacedExps[c][p]) - static_cast<int>(mBeatRefExp[p]);
+			mBeatOct[c] = (std::fabs(diffV) < 1e-6) ? 0.0 : vsworld::autotunerBeatOffsetOct(static_cast<double>(mBeatHz), mPlacedV[c], diffV,
+				mUniquePrimes.data(), diff.data(), mNumPrimes, equavePrime);
+		}
+	}
+
 	void publishMirrorAngles(int activeCount, const std::array<int, PORT_MAX_CHANNELS>& activeIdx, double rootV) {
 		for (int i = 0; i < activeCount; i++) {
 			const int c = activeIdx[i];
@@ -2212,6 +2279,10 @@ struct XLimitJIAutotuner : Module {
 			v = clampD(v, -10.0, 10.0);
 			mPlacedV[c] = v;
 			mPlacedExps[c] = mirroredExp[k];
+			if (mMirrorVoicingKey == vsworld::VOICING_INVERSION && onlyPrime < 0) {
+				// Its own reflection: with full primes the same key can be tuned differently in another octave
+				for (int p = 0; p < mNumPrimes; p++) mPlacedExps[c][p] = static_cast<int16_t>(axisExp[p] - mSolvedPrimeExps[c][p]);
+			}
 			mMirrorSource[c] = static_cast<double>(mVinSnapAnchor[classVoice[k]]);
 		}
 		publishMirrorAngles(activeCount, activeIdx, rootV);
@@ -2349,6 +2420,8 @@ struct XLimitJIAutotuner : Module {
 
 		const int channels = std::max(1, inputs[VIN_INPUT].getChannels());
 		outputs[VOUT_OUTPUT].setChannels(channels);
+		const bool trigConnected = outputs[TRIG_OUTPUT].isConnected();
+		if (trigConnected) outputs[TRIG_OUTPUT].setChannels(channels);
 
 		const float rootF = inputs[ROOT_INPUT].getVoltage();
 		const double rootV = static_cast<double>(rootF);
@@ -2646,6 +2719,29 @@ struct XLimitJIAutotuner : Module {
 			}
 		}
 
+		// Beat rate from the fader and CV, or from a clock
+		bool beatMoved = false;
+		mBeatClockElapsed += dt;
+		const bool beatClock = mBeatClockMode.load(std::memory_order_relaxed);
+		if (beatClock && mBeatClockIn.process(rescale(inputs[BEAT_INPUT].getVoltage(), 0.1f, 1.f, 0.f, 1.f))) {
+			if (mBeatClockElapsed < 16.0) mBeatClockPeriod = mBeatClockElapsed;
+			mBeatClockElapsed = 0.0;
+		}
+		if (ctrlTick) {
+			float hz = 0.f;
+			if (!beatClock) {
+				hz = vsworld::autotunerBeatHz(clamp(params[BEAT_PARAM].getValue()
+					+ (inputs[BEAT_INPUT].isConnected() ? inputs[BEAT_INPUT].getVoltage() * 0.2f * params[BEAT_CV_PARAM].getValue() : 0.f), 0.f, 1.f));
+			}
+			else if (mBeatClockPeriod > 1e-3) {
+				const float perClock = vsworld::getAutotunerBeatRatios()[vsworld::autotunerBeatRatioIndex(params[BEAT_PARAM].getValue())].perClock;
+				hz = std::min(30.f, static_cast<float>(perClock / mBeatClockPeriod));
+			}
+			beatMoved = (hz != mBeatHz);
+			mBeatHz = hz;
+			mUiBeatHz.store(hz, std::memory_order_relaxed);
+		}
+
 		if (switchedOffByHand) unmirrorReleased(channels, activeMask, eqOct);
 		if (solvedNow || mirrorMoved) {
 			if (solvedNow) mLastAvgPairHd = solvedAvgHd;
@@ -2661,6 +2757,10 @@ struct XLimitJIAutotuner : Module {
 				for (int i = 0; i < activeCount; i++) allNew = allNew && mNoteAge[activeIdx[i]] < 0.06f;
 				placeNotes(activeCount, activeIdx, rootV, eqOct, mirrorMoved || globalDirty || allNew);
 			}
+			if (!onlyReleased) {
+				findBeatReference(activeCount, activeIdx);
+				beatMoved = true;
+			}
 			for (int i = 0; i < activeCount; i++) activeExps[i] = mPlacedExps[activeIdx[i]];
 			// All intervals survive a reflection, so the average distance does too
 			updateHarmonicTelemetry(activeCount, activeIdx, activeExps, mLastAvgPairHd, eqOct, rootV);
@@ -2669,6 +2769,23 @@ struct XLimitJIAutotuner : Module {
 		else if (axisGlides) {
 			glideMirror(activeCount, activeIdx, rootV, eqOct, axisDelta, prevAxisKey);
 		}
+		if (solvedNow || mirrorMoved || axisGlides) {
+			for (int i = 0; i < activeCount; i++) {
+				const int c = activeIdx[i];
+				const double pitch = mPlacedV[c] - rootV;
+				// Sliding along with the axis is not a new ratio
+				if ((solvedNow || mirrorMoved) && std::fabs(pitch - mTrigPitch[c]) > 2.0 / 1200.0) mTrigPulses[c].trigger(0.010f);
+				mTrigPitch[c] = pitch;
+			}
+		}
+		mBeatStale |= axisGlides;
+		if (mBeatStale && ctrlTick) {
+			// The whole chord slides, its lowest note with it
+			mBeatStale = false;
+			findBeatReference(activeCount, activeIdx);
+			beatMoved = true;
+		}
+		if (beatMoved) updateBeatOffsets(activeCount, activeIdx);
 		if (mTelemetryStale && ctrlTick) {
 			mTelemetryStale = false;
 			if (activeCount > 0) {
@@ -2690,12 +2807,14 @@ struct XLimitJIAutotuner : Module {
 		}
 
 		// Output stage (48 kHz, ZERO std::exp / std::pow!):
-		// Tuned and mirrored pitch -> pitch-bend on top -> outputs
+		// Tuned and mirrored pitch -> beat offset -> pitch-bend on top -> outputs
 		for (int c = 0; c < channels; c++) {
-			mOutV[c] = clampD(mPlacedV[c] + mBendOct[c], -10.0, 10.0);
+			if (resnap[c] && !((activeMask >> c) & 1u)) mBeatOct[c] = 0.0;
+			mOutV[c] = clampD(mPlacedV[c] + mBeatOct[c] + mBendOct[c], -10.0, 10.0);
 
 			const float outF = static_cast<float>(mOutV[c]);
 			outputs[VOUT_OUTPUT].setVoltage(outF, c);
+			if (trigConnected) outputs[TRIG_OUTPUT].setVoltage(mTrigPulses[c].process(dt) ? 10.f : 0.f, c);
 		}
 
 		outputs[VROOT_OUTPUT].setVoltage(mLiveVRootVolts);
@@ -2828,6 +2947,13 @@ struct TuningCircleBg : Widget {
 	static constexpr float RADIUS_OUTER_MM = 29.5f;
 	static constexpr float RADIUS_MIDDLE_MM = 17.5f;
 	static constexpr float RADIUS_INNER_MM = 5.4f;
+	static constexpr float BUTTON_RADIUS_MM = 2.9f; // Circle / spiral switch in the center
+
+	// Radius of the 3-octave spiral: starts at the edge of the button. The spokes of the top octave
+	// reach one turn further than the curve (angle 3) and end on the outer radius of the circle.
+	static float spiralRadius(float angle) {
+		return mm2px(BUTTON_RADIUS_MM + (RADIUS_OUTER_MM - BUTTON_RADIUS_MM) * (angle + 1.f) * 0.25f);
+	}
 
 	std::vector<float> mAngles{
 		0.0000f, 0.0768f, 0.0931f, 0.1520f, 0.1699f, 0.2630f,
@@ -3016,8 +3142,6 @@ struct TuningCircleBg : Widget {
 
 	void drawSpiral(const DrawArgs& args) {
 		const int numSegments = 120;
-		const float startRadius = mm2px(RADIUS_INNER_MM);
-		const float endRadius = mm2px(RADIUS_OUTER_MM - 0.8f);
 		const float x = box.size.x * 0.5f;
 		const float y = box.size.y * 0.5f;
 		const float angleStep = (2.0f * M_PI * 3.f) / numSegments;
@@ -3036,8 +3160,8 @@ struct TuningCircleBg : Widget {
 				float ca = std::cos(radian);
 				float sa = std::sin(radian);
 
-				float r1 = startRadius + (endRadius - startRadius) * ((angle + 1.0f) / 3.0f);
-				float r2 = startRadius + (endRadius - startRadius) * ((angle + 2.0f) / 3.0f);
+				float r1 = spiralRadius(angle);
+				float r2 = spiralRadius(angle + 1.f);
 				float px = x + r1 * ca;
 				float py = y + r1 * sa;
 				float lx = x + r2 * ca;
@@ -3066,12 +3190,12 @@ struct TuningCircleBg : Widget {
 
 		// Spiral guide curve
 		nvgBeginPath(args.vg);
-		float prevX = x + startRadius * std::cos(-0.5f * M_PI);
-		float prevY = y + startRadius * std::sin(-0.5f * M_PI);
+		float prevX = x;
+		float prevY = y - spiralRadius(-1.f);
 
 		for (int i = 1; i <= numSegments; ++i) {
 			float angle = i * angleStep - 0.5f * M_PI;
-			float radius = startRadius + (endRadius - startRadius) * (i / static_cast<float>(numSegments));
+			float radius = spiralRadius(3.f * i / static_cast<float>(numSegments) - 1.f);
 			float px = x + radius * std::cos(angle);
 			float py = y + radius * std::sin(angle);
 
@@ -3200,8 +3324,6 @@ struct TuningCircleUsed : Widget {
 			return;
 		}
 
-		const float startRadius = mm2px(TuningCircleBg::RADIUS_INNER_MM);
-		const float endRadius = mm2px(TuningCircleBg::RADIUS_OUTER_MM - 0.8f);
 		const float x = box.size.x * 0.5f;
 		const float y = box.size.y * 0.5f;
 
@@ -3210,8 +3332,8 @@ struct TuningCircleUsed : Widget {
 			if (angle < -1.f || angle > 2.f) return false;
 			if (mFreqSpace) angle = std::floor(angle) + (std::exp2(static_cast<float>(tuningFractionalPart(angle))) - 1.f);
 			radian = angle * 2.0f * M_PI - M_PI * 0.5f;
-			r1 = startRadius + (endRadius - startRadius) * ((angle + 1.0f) / 3.0f);
-			r2 = startRadius + (endRadius - startRadius) * ((angle + 2.0f) / 3.0f);
+			r1 = TuningCircleBg::spiralRadius(angle);
+			r2 = TuningCircleBg::spiralRadius(angle + 1.f);
 			return true;
 		};
 		for (int i = 0; i < mAnglesPlayedCount; i++) {
@@ -3232,8 +3354,8 @@ struct TuningCircleUsed : Widget {
 			float ca = std::cos(radian);
 			float sa = std::sin(radian);
 
-			float r1 = startRadius + (endRadius - startRadius) * ((angle + 1.0f) / 3.0f);
-			float r2 = startRadius + (endRadius - startRadius) * ((angle + 2.0f) / 3.0f);
+			float r1 = TuningCircleBg::spiralRadius(angle);
+			float r2 = TuningCircleBg::spiralRadius(angle + 1.f);
 			float px = x + r1 * ca;
 			float py = y + r1 * sa;
 			float lx = x + r2 * ca;
@@ -4393,6 +4515,7 @@ struct MirrorReadout : Widget {
 	XLimitJIAutotuner* mModule = nullptr;
 	bool mIsPrime = false;
 	bool mIsFlow = false;
+	bool mIsBeat = false;
 
 	void draw(const DrawArgs& args) override {
 		OledPillHelper::drawSlot(args.vg, 0.f, 0.f, box.size.x, box.size.y, XLimitJIAutotuner::resolveDarkTheme(mModule));
@@ -4403,7 +4526,7 @@ struct MirrorReadout : Widget {
 		std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
 		if (layer != 1 || !font) return;
 		const bool isDark = XLimitJIAutotuner::resolveDarkTheme(mModule);
-		const bool on = !mModule || (mIsFlow ? mModule->mUiFlowOn.load(std::memory_order_relaxed) : mModule->mUiMirrorOn.load(std::memory_order_relaxed));
+		const bool on = !mModule || (mIsFlow ? mModule->mUiFlowOn.load(std::memory_order_relaxed) : mIsBeat ? mModule->mUiBeatHz.load(std::memory_order_relaxed) > 0.f : mModule->mUiMirrorOn.load(std::memory_order_relaxed));
 		std::string value = mIsPrime ? "all" : "C <> G", hint = mIsPrime ? "primes" : "negative harmony";
 		if (mModule && mIsPrime) {
 			const int idx = mModule->mUiMirrorPrime.load(std::memory_order_relaxed);
@@ -4415,6 +4538,13 @@ struct MirrorReadout : Widget {
 			const float hd = mModule ? mModule->mUiFlowHd.load(std::memory_order_relaxed) : 1.6f;
 			value = (hd < 0.f) ? "-" : string::f("%.1f", hd);
 			hint = "to last";
+		}
+		else if (mIsBeat) {
+			const float hz = mModule ? mModule->mUiBeatHz.load(std::memory_order_relaxed) : 0.f;
+			const bool clocked = mModule && mModule->mBeatClockMode.load(std::memory_order_relaxed);
+			if (clocked) value = vsworld::getAutotunerBeatRatios()[vsworld::autotunerBeatRatioIndex(mModule->params[XLimitJIAutotuner::BEAT_PARAM].getValue())].shortLabel;
+			else value = (hz <= 0.f) ? "off" : string::f((hz < 1.f) ? "%.2f" : "%.1f", hz);
+			hint = clocked ? "clock" : "Hz";
 		}
 		else if (mModule) {
 			const int axis = mModule->mUiMirrorAxis.load(std::memory_order_relaxed);
@@ -4480,23 +4610,25 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		addParam(spaceBtn);
 
 		auto* imageBtn = createParamCentered<OledCircleToggleButton>(mm2px(Vec(132.2f, 57.5f)), module, XLimitJIAutotuner::IMAGE_PARAM);
-		imageBtn->configure(2.90f);
+		imageBtn->configure(TuningCircleBg::BUTTON_RADIUS_MM);
 		imageBtn->box.pos = mm2px(Vec(132.2f, 57.5f)).minus(imageBtn->box.size.div(2));
 		addParam(imageBtn);
 
 		// === Column 3 (x = 171.5..208.9 mm): Mirror ===
 		using M = XLimitJIAutotuner;
-		auto addReadout = [&](float x, float w, bool isPrime, bool isFlow = false) {
+		auto addReadout = [&](float x, float w, bool isPrime, bool isFlow = false, bool isBeat = false) {
 			auto* readout = createWidget<MirrorReadout>(mm2px(Vec(x, 21.6f)));
 			readout->box.size = mm2px(Vec(w, 8.6f));
 			readout->mModule = module;
 			readout->mIsPrime = isPrime;
 			readout->mIsFlow = isFlow;
+			readout->mIsBeat = isBeat;
 			addChild(readout);
 		};
 		addReadout(171.5f, 24.9f, false);
 		addReadout(197.0f, 11.9f, true);
-		addReadout(212.2f, 11.9f, false, true);
+		addReadout(212.2f, 12.9f, false, true);
+		addReadout(226.2f, 12.9f, false, false, true);
 
 		addParam(createLightParamCentered<VCVLightBezelLatch<YellowLight>>(mm2px(Vec(177.5f, 50.0f)), module, M::MIRROR_PARAM, M::MIRROR_LIGHT));
 		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(177.5f, 85.8f)), module, M::MIRROR_GATE_INPUT));
@@ -4511,8 +4643,9 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		addFader(190.2f, M::MIRROR_AXIS_PARAM, M::MIRROR_AXIS_CV_PARAM, M::MIRROR_AXIS_INPUT, nvgRGB(255, 204, 78), nvgRGB(235, 165, 30), 7.f / 12.f, 13);
 		addFader(202.9f, M::MIRROR_PRIME_PARAM, M::MIRROR_PRIME_CV_PARAM, M::MIRROR_PRIME_INPUT, nvgRGB(190, 115, 255), nvgRGB(145, 70, 235), 0.f, 9);
 
-		// === Column 4 (x = 212.0..224.1 mm): how a chord follows the last one ===
-		addFader(218.1f, M::FLOW_PARAM, M::FLOW_CV_PARAM, M::FLOW_INPUT, nvgRGB(110, 240, 190), nvgRGB(20, 175, 125), 0.f, 5);
+		// === Column 4 (x = 212.0..239.3 mm): how a chord follows the last one, and how it beats ===
+		addFader(219.3f, M::FLOW_PARAM, M::FLOW_CV_PARAM, M::FLOW_INPUT, nvgRGB(110, 240, 190), nvgRGB(20, 175, 125), 0.f, 5);
+		addFader(232.0f, M::BEAT_PARAM, M::BEAT_CV_PARAM, M::BEAT_INPUT, nvgRGB(255, 130, 175), nvgRGB(225, 60, 120), 0.f, 9);
 
 		// === Bottom Row (y = 100.0..122.5 mm) ===
 		// Under Col 1 (4.6..84.0): In Box (V/Oct, Gate, Root) + Guess/Remap controls
@@ -4529,14 +4662,15 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		addParam(createParamCentered<ChordModeDropdown>(mm2px(Vec(86.2f + 26.0f * 0.5f, 104.5f)), module, XLimitJIAutotuner::EUCLID_PARAM));
 		addParam(createParamCentered<TenneyMetricDropdown>(mm2px(Vec(86.2f + 26.0f * 0.5f, 117.2f)), module, XLimitJIAutotuner::TENNEY_METRIC_PARAM));
 
-		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(123.3f, 111.5f)), module, M::VOUT_OUTPUT));
-		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(137.5f, 111.5f)), module, M::VROOT_OUTPUT));
+		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(123.3f, 111.5f)), module, M::TRIG_OUTPUT));
+		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(137.5f, 111.5f)), module, M::VOUT_OUTPUT));
+		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(151.7f, 111.5f)), module, M::VROOT_OUTPUT));
 
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<YellowLight>>>(mm2px(Vec(156.1f, 110.0f)), module, M::MIRROR_QUANTIZE_PARAM, M::MIRROR_QUANTIZE_LIGHT));
-		auto* axisMode = createParamCentered<MirrorDropdown>(mm2px(Vec(177.9f, 104.5f)), module, M::MIRROR_MODE_PARAM);
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<YellowLight>>>(mm2px(Vec(170.3f, 110.0f)), module, M::MIRROR_QUANTIZE_PARAM, M::MIRROR_QUANTIZE_LIGHT));
+		auto* axisMode = createParamCentered<MirrorDropdown>(mm2px(Vec(192.1f, 104.5f)), module, M::MIRROR_MODE_PARAM);
 		axisMode->mShort = {"INVERSION", "TRANSPOSE"};
 		addParam(axisMode);
-		auto* voicing = createParamCentered<MirrorDropdown>(mm2px(Vec(177.9f, 114.7f)), module, M::MIRROR_VOICING_PARAM);
+		auto* voicing = createParamCentered<MirrorDropdown>(mm2px(Vec(192.1f, 114.7f)), module, M::MIRROR_VOICING_PARAM);
 		voicing->mShort = {"CHORD", "NOTE", "REAL INV"};
 		voicing->mIsVoicing = true;
 		addParam(voicing);
@@ -4574,6 +4708,18 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 					subMenu->addChild(createCheckMenuItem(followLabels[i], "",
 						[=]() { return module->mMirrorFollow.load(std::memory_order_relaxed) == i; },
 						[=]() { module->mMirrorFollow.store(i, std::memory_order_relaxed); }
+					));
+				}
+			}
+		));
+
+		menu->addChild(createSubmenuItem("Beat CV input", module->mBeatClockMode.load(std::memory_order_relaxed) ? "Clock" : "CV",
+			[=](Menu* subMenu) {
+				static const char* labels[2] = {"CV (±5 V, adds to the fader)", "Clock (the fader picks the ratio)"};
+				for (int i = 0; i < 2; i++) {
+					subMenu->addChild(createCheckMenuItem(labels[i], "",
+						[=]() { return module->mBeatClockMode.load(std::memory_order_relaxed) == (i == 1); },
+						[=]() { module->mBeatClockMode.store(i == 1, std::memory_order_relaxed); }
 					));
 				}
 			}

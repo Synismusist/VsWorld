@@ -6,7 +6,7 @@ Plugin for VCV Rack 2.
 
 ## X-Limit JI Autotuner
 
-**X-Limit JI Autotuner** is a 45 HP **Adaptive Just-Intonation & Harmonic Intelligence Engine** that snaps monophonic or 16-voice polyphonic 1V/Oct pitches to an arbitrary X-Limit Monzo lattice — with playable reflections (negative harmony, P / R / L, single primes), interactive circle click-masking, Scala `.scl` export, and a virtual chord root output.
+**X-Limit JI Autotuner** is a 48 HP **Adaptive Just-Intonation & Harmonic Intelligence Engine** that snaps monophonic or 16-voice polyphonic 1V/Oct pitches to an arbitrary X-Limit Monzo lattice — with playable reflections (negative harmony, P / R / L, single primes), interactive circle click-masking, Scala `.scl` export, and a virtual chord root output.
 
 ![X-Limit JI Autotuner (Dark Panel)](docs/panel_dark.png)
 
@@ -37,9 +37,10 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
 - **In — Gate** *(optional)*: Polyphonic gate input (`>= 0.5 V`). When connected, only currently held voices participate in pairwise Tenney chord optimization (`Chord + Root` / `Chord Free`) and glow in the Tuning Circle, while released voices hold their last quantized pitch for clean ADSR release tails. Leave disconnected to treat all polyphonic channels as active.
 - **In — Root**: 1V/Oct reference root voltage ($V_R$). Leave disconnected (`0 V` / C4) or feed a fixed pitch for **static just intonation**, or modulate it with a bassline / chord root for **dynamic just intonation**.
 - **Out — V/Oct** *(Poly)*: Tuned X-Limit JI 1V/Oct output (mirrored if `Mirror` is on, including pitch-bend).
+- **Out — Trig** *(Poly)*: Fires a 10 V / 10 ms trigger whenever a voice jumps to another ratio, also when a held note is retuned or mirrored. Playing the same note again does not fire.
 - **Out — V-Root** *(Mono V/Oct)*: Automatic **Virtual Chord Fundamental** — computes the true acoustic root of any held chord (even inversions!) folded cleanly into the bass register.
 - **In — Mirror `Gate`, `Axis`, `Prime`:** The gate flips the `Mirror` button while it is high (e.g. every second bar). At full attenuverter, `Axis` follows 1V/Oct and `Prime` by one position per volt.
-- **In — `Flow`** *(±5 V)*: Moves the `Flow` fader, scaled by its attenuverter.
+- **In — `Flow`, `Beat`** *(±5 V)*: Move the faders above, scaled by their attenuverters. `Beat` can also take a clock (right-click → `Beat CV input`).
 
 ### Mirror (Right Column)
 
@@ -56,6 +57,9 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
   - It only uses notes of your table (and respects muted ones), so the tuning never drifts away. It has the most to choose from when the table holds several variants per key.
   - Works with `Guess` in `CHORD + ROOT` and `CHORD FREE`, also for single notes: each one follows the note before it. Notes played within 60 ms count as one chord.
   - The readout shows how far the notes are from the last chord on average, `0` = only common tones.
+- **`Beat` (off, 0.1–10 Hz):** Detunes the pure chord by a tiny amount, so that every note beats against the lowest one at exactly this rate and the whole chord pulsates evenly. Best heard with bright, sustained sounds and simple ratios.
+  - With a **clock** at its input (right-click → `Beat CV input`), the fader picks a ratio instead (`/16` to `x4`). The clock sets the rate, not the moment of the beats.
+  - It is added at the very end: mirrored chords beat just as evenly, and the tuning itself is still chosen from the pure notes. Very low notes are detuned by 50 cents at most.
 - **Pitch-bend:** With `Gate` patched, pitch wheel and vibrato of held notes always pass through untouched. A bend that comes to rest on another key is tuned to that key.
 - **`Hold` (right-click):** Latches the notes. With `Gate` patched, only a new gate updates them.
 - **Scala Export (right-click):** Exports the current tuning as **Scala (`.scl`)**.
