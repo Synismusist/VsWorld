@@ -451,7 +451,7 @@ struct XLimitMonzoVCO : Module {
 			paramQuantities[H0_PARAM + i]->snapEnabled = true;
 			configParam(S0_PARAM + i, 1.f, 1024.f, 1.f, "Generator Subharmonic");
 			paramQuantities[S0_PARAM + i]->snapEnabled = true;
-			configParam(D0_PARAM + i, 0.f, 8.f, defD[i], "Generator Depth");
+			configParam(D0_PARAM + i, 0.f, 8.f, defD[i], "Range (steps)");
 			paramQuantities[D0_PARAM + i]->snapEnabled = true;
 		}
 

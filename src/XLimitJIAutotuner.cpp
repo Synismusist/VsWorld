@@ -119,6 +119,10 @@ struct XLimitJIAutotuner : Module {
 		MIRROR_PRIME_CV_PARAM,
 		MIRROR_QUANTIZE_PARAM,
 		MIRROR_MODE_PARAM, // 0 = inversion, 1 = transposition
+		OLD_MIRROR_SCALE_PARAM,
+		FLOW_PARAM,
+		FLOW_CV_PARAM,
+		MIRROR_VOICING_PARAM,
 		PARAMS_LEN
 	};
 	enum InputId {
@@ -133,6 +137,7 @@ struct XLimitJIAutotuner : Module {
 		MIRROR_GATE_INPUT,
 		MIRROR_AXIS_INPUT,
 		MIRROR_PRIME_INPUT,
+		FLOW_INPUT,
 		INPUTS_LEN
 	};
 	enum OutputId {
@@ -234,6 +239,32 @@ struct XLimitJIAutotuner : Module {
 		std::array<int16_t, MAX_UNIQUE_PRIMES> primeExp{};
 	};
 
+	// Flow: the tuning of a chord also minimizes the harmonic distance to the chord before it
+	struct FlowNote {
+		double keyV = 0.0;   // Played key and tuned pitch in volts
+		double pitchV = 0.0;
+		bool carried = false; // Was already sounding when the chord began
+		std::array<int16_t, MAX_UNIQUE_PRIMES> primeExp{};
+	};
+	struct FlowChord {
+		int count = 0;
+		std::array<FlowNote, PORT_MAX_CHANNELS> notes{};
+	};
+	static constexpr float FLOW_MAX_WEIGHT = 8.f; // One unit of distance to the last chord against one unit within the chord
+	static constexpr int FLOW_STEPS = 100;
+	static constexpr float FLOW_CHORD_SEC = 0.06f; // Notes that begin within this time are one chord
+	FlowChord mFlowLast{}; // Chord before the current one
+	FlowChord mFlowNow{};  // Current chord
+	const FlowChord* mFlowRef = nullptr; // Set while solving
+	float mFlowWeight = 0.f;
+	int mFlowStep = 0;
+	bool mFlowNewChord = false;
+	float mFlowChordAge = 1e9f; // Seconds since the current chord began
+	double mFlowRootV = 0.0;
+	uint64_t mFlowTableVer = 0;
+	std::atomic<bool> mUiFlowOn{false};
+	std::atomic<float> mUiFlowHd{-1.f}; // Average distance of a note to the last chord, -1 = no chord yet
+
 	int mVoltageListZeroIdx = 0;
 
 	std::vector<Monzo> mVoltageList;
@@ -284,7 +315,6 @@ struct XLimitJIAutotuner : Module {
 	std::atomic<int> mUiRootSemi{0};
 	std::array<std::atomic<float>, PORT_MAX_CHANNELS> mAnglesPlayed{}; // Tuned notes before the reflection
 	std::atomic<int> mAnglesPlayedCount{0};
-	std::atomic<int> mMirrorVoicing{vsworld::VOICING_CHORD};
 	// Where the axis stands at every semitone of the fader: the purest pitch near the key. In between it is interpolated, so
 	// the axis turns without steps and still hits the pure positions exactly. Written by the audio thread, also read by the panel.
 	static constexpr int MAX_AXIS_KEYS = 64;
@@ -486,13 +516,13 @@ struct XLimitJIAutotuner : Module {
 			configParam(S0_PARAM + i, 1.f, 1024.f, 1.f, "Subharmonic");
 			paramQuantities[S0_PARAM + i]->snapEnabled = true;
 
-			configParam(LB0_PARAM + i, -30.f, 30.f, defaultLb[i], "Lower Bound");
+			configParam(LB0_PARAM + i, -30.f, 30.f, defaultLb[i], "Range min (steps)");
 			paramQuantities[LB0_PARAM + i]->snapEnabled = true;
 
-			configParam(UB0_PARAM + i, -30.f, 30.f, defaultUb[i], "Upper Bound");
+			configParam(UB0_PARAM + i, -30.f, 30.f, defaultUb[i], "Range max (steps)");
 			paramQuantities[UB0_PARAM + i]->snapEnabled = true;
 
-			configLight(BOUNDS0_LIGHT + i, "Bounds invalid");
+			configLight(BOUNDS0_LIGHT + i, "Range invalid (min above max)");
 			lights[BOUNDS0_LIGHT + i].setBrightness(0.f);
 		}
 
@@ -553,6 +583,11 @@ struct XLimitJIAutotuner : Module {
 		configInput(MIRROR_GATE_INPUT, "Mirror gate (flips the Mirror button while high)");
 		configInput(MIRROR_AXIS_INPUT, "Mirror axis CV (1V/Oct at 100 %)");
 		configInput(MIRROR_PRIME_INPUT, "Mirrored prime CV (one step per volt at 100 %)");
+		configSwitch(MIRROR_VOICING_PARAM, 0.f, static_cast<float>(vsworld::NUM_MIRROR_VOICINGS - 1), static_cast<float>(vsworld::VOICING_CHORD), "Mirror voicing",
+			{"Keep chord position (least movement)", "Each note on its own (nearest octave)", "Real inversion (up becomes down)"});
+		configParam(FLOW_PARAM, 0.f, 1.f, 0.f, "Flow (keeps the tuning close to the last chord)", "%", 0.f, 100.f);
+		configParam(FLOW_CV_PARAM, -1.f, 1.f, 0.f, "Flow CV Attenuverter", "%", 0.f, 100.f);
+		configInput(FLOW_INPUT, "Flow CV (±5 V)");
 		configInput(OLD_AB_TRIG_INPUT, "(no longer used)");
 
 		configOutput(VOUT_OUTPUT, "V/Oct (Tuned X-Limit JI)");
@@ -693,9 +728,11 @@ struct XLimitJIAutotuner : Module {
 	void onReset(const ResetEvent& e) override {
 		Module::onReset(e);
 		clearMutedAngles();
-		mMirrorVoicing.store(vsworld::VOICING_CHORD, std::memory_order_relaxed);
 		mMirrorFollow.store(vsworld::FOLLOW_OFF, std::memory_order_relaxed);
 		mHasTriadAxis = false;
+		mFlowLast.count = 0;
+		mFlowNow.count = 0;
+		mUiFlowHd.store(-1.f, std::memory_order_relaxed);
 		mForceParamCheck.store(true, std::memory_order_release);
 		mOutOfMemory = false;
 		mCachedMode = -1;
@@ -708,7 +745,6 @@ struct XLimitJIAutotuner : Module {
 		json_t* rootJ = json_object();
 		json_object_set_new(rootJ, "monzoLimit", json_integer(getMonzoLimitIndex()));
 		json_object_set_new(rootJ, "tenneyMetric", json_integer(getTenneyMetric()));
-		json_object_set_new(rootJ, "mirrorVoicing", json_integer(mMirrorVoicing.load(std::memory_order_relaxed)));
 		json_object_set_new(rootJ, "mirrorFollow", json_integer(mMirrorFollow.load(std::memory_order_relaxed)));
 		json_t* mJ = json_array();
 		{
@@ -731,8 +767,9 @@ struct XLimitJIAutotuner : Module {
 		if (json_t* fJ = json_object_get(rootJ, "mirrorFollow")) {
 			mMirrorFollow.store(clamp(static_cast<int>(json_integer_value(fJ)), 0, vsworld::NUM_MIRROR_FOLLOWS - 1), std::memory_order_relaxed);
 		}
+		// Older patches kept the voicing here, now it is a parameter
 		if (json_t* vJ = json_object_get(rootJ, "mirrorVoicing")) {
-			mMirrorVoicing.store(clamp(static_cast<int>(json_integer_value(vJ)), 0, vsworld::NUM_MIRROR_VOICINGS - 1), std::memory_order_relaxed);
+			params[MIRROR_VOICING_PARAM].setValue(static_cast<float>(clamp(static_cast<int>(json_integer_value(vJ)), 0, vsworld::NUM_MIRROR_VOICINGS - 1)));
 		}
 		if (json_t* mJ = json_object_get(rootJ, "mutedAngles")) {
 			if (json_is_array(mJ)) {
@@ -1382,6 +1419,102 @@ struct XLimitJIAutotuner : Module {
 		}
 	}
 
+	float primeDistance(const std::array<int16_t, MAX_UNIQUE_PRIMES>& a, const std::array<int16_t, MAX_UNIQUE_PRIMES>& b) const {
+		float d = 0.f;
+		for (int p = 0; p < mNumPrimes; p++) d += mUniqueLog2[p] * static_cast<float>(std::abs(static_cast<int>(a[p]) - static_cast<int>(b[p])));
+		return d;
+	}
+
+	// Harmonic distance from a note to a chord: the closest relation to one of its notes. A common tone costs nothing.
+	float distanceToChord(const std::array<int16_t, MAX_UNIQUE_PRIMES>& exp, const FlowChord& chord) const {
+		float best = 1e9f;
+		for (int i = 0; i < chord.count; i++) best = std::min(best, primeDistance(exp, chord.notes[i].primeExp));
+		return (chord.count > 0) ? best : 0.f;
+	}
+
+	// The root moved or the table was rebuilt: find the notes of the chord again
+	void rebaseFlowChord(FlowChord& chord, double rootV, double eqOct) const {
+		for (int i = 0; i < chord.count; i++) {
+			fillPrimeExpArray(findClosestMonzoInSorted(chord.notes[i].pitchV - rootV, eqOct), chord.notes[i].primeExp);
+		}
+	}
+
+	static int findFlowKey(const FlowChord& chord, double keyV, double eqOct) {
+		for (int i = 0; i < chord.count; i++) {
+			if (isSameFlowKey(chord.notes[i].keyV, keyV, eqOct)) return i;
+		}
+		return -1;
+	}
+
+	// Decides which chord the notes are compared with. Called before solving.
+	void beginFlow(bool newNote, bool onlyReleased, int activeCount, const std::array<int, PORT_MAX_CHANNELS>& activeIdx, double rootV, double eqOct, uint64_t tableVer) {
+		if (rootV != mFlowRootV || tableVer != mFlowTableVer) {
+			rebaseFlowChord(mFlowLast, rootV, eqOct);
+			rebaseFlowChord(mFlowNow, rootV, eqOct);
+			mFlowRootV = rootV;
+			mFlowTableVer = tableVer;
+		}
+		mFlowNewChord = false;
+		if (newNote && mFlowChordAge >= FLOW_CHORD_SEC) {
+			// The same keys again are the same chord and keep their tuning
+			std::array<bool, PORT_MAX_CHANNELS> played{};
+			int known = 0;
+			bool same = true;
+			for (int i = 0; i < activeCount && same; i++) {
+				const int k = findFlowKey(mFlowNow, static_cast<double>(mVinSnapAnchor[activeIdx[i]]), eqOct);
+				same = (k >= 0);
+				if (same && !played[k]) {
+					played[k] = true;
+					known++;
+				}
+			}
+			mFlowNewChord = !same || known != mFlowNow.count;
+			if (mFlowNewChord) {
+				if (mFlowNow.count > 0) mFlowLast = mFlowNow;
+				mFlowChordAge = 0.f;
+			}
+		}
+		// Notes that are still held after a release belong to the chord that is playing
+		mFlowRef = onlyReleased ? &mFlowNow : &mFlowLast;
+		const float flow = static_cast<float>(mFlowStep) / static_cast<float>(FLOW_STEPS);
+		mFlowWeight = (mFlowRef->count > 0) ? FLOW_MAX_WEIGHT * flow * flow : 0.f;
+	}
+
+	// Remembers what is playing now. Called after solving.
+	void endFlow(bool onlyReleased, int activeCount, const std::array<int, PORT_MAX_CHANNELS>& activeIdx, double eqOct) {
+		mFlowWeight = 0.f;
+		mFlowRef = nullptr;
+		if (activeCount <= 0) return;
+		FlowChord chord;
+		for (int i = 0; i < activeCount; i++) {
+			const int c = activeIdx[i];
+			FlowNote note;
+			note.keyV = static_cast<double>(mVinSnapAnchor[c]);
+			note.pitchV = mSolvedTargetV[c];
+			note.primeExp = mSolvedPrimeExps[c];
+			note.carried = mNoteAge[c] > mFlowChordAge + 1e-3f;
+			const int k = findFlowKey(chord, note.keyV, eqOct);
+			if (k < 0) chord.notes[chord.count++] = note;
+			else chord.notes[k].carried = chord.notes[k].carried && note.carried;
+		}
+		// Released notes of this chord stay in memory until the next chord, leftovers of the last one do not
+		for (int i = 0; i < mFlowNow.count && !mFlowNewChord; i++) {
+			const FlowNote& note = mFlowNow.notes[i];
+			if (note.carried || chord.count >= PORT_MAX_CHANNELS) continue;
+			if (findFlowKey(chord, note.keyV, eqOct) < 0) chord.notes[chord.count++] = note;
+		}
+		mFlowNow = chord;
+		if (onlyReleased) return;
+		float sum = 0.f;
+		for (int i = 0; i < activeCount; i++) sum += distanceToChord(mSolvedPrimeExps[activeIdx[i]], mFlowLast);
+		mUiFlowHd.store((mFlowLast.count > 0) ? sum / static_cast<float>(activeCount) : -1.f, std::memory_order_relaxed);
+	}
+
+	static bool isSameFlowKey(double a, double b, double eqOct) {
+		const double d = a - b;
+		return std::fabs(d - eqOct * std::round(d / eqOct)) <= 1.0 / 1200.0;
+	}
+
 	void solveChordGuess(
 		int channels,
 		const double* targets,
@@ -1479,6 +1612,17 @@ struct XLimitJIAutotuner : Module {
 				const float key = it->tenney + static_cast<float>(std::abs(it->pitch - target)) * 1e-3f;
 				insertUnique(&(*it), key, tenneySlots);
 			}
+			// Flow: a common tone must be able to stay where it is
+			if (mFlowWeight > 0.f) {
+				for (int i = 0; i < mFlowRef->count; i++) {
+					const FlowNote& note = mFlowRef->notes[i];
+					if (!isSameFlowKey(note.keyV - mFlowRootV, target, eqOct)) continue;
+					// By its place on the lattice, the pitch itself may be off after the root has moved
+					const double pitch = note.pitchV - mFlowRootV;
+					const Monzo* m = findClosestMonzoInSorted(pitch + eqOct * std::round((target - pitch) / eqOct), eqOct);
+					if (m && !isPitchMutedAudio(m->pitch, eqOct)) insertUnique(m, -1.f, tenneySlots);
+				}
+			}
 			// Everything in the window is muted: take the nearest allowed pitch outside it
 			if (count == 0) {
 				insertUnique(findClosestMonzoInSorted(target, eqOct), 0.f, tenneySlots);
@@ -1535,6 +1679,7 @@ struct XLimitJIAutotuner : Module {
 				cand.rootTenney = includeRoot ? topPtrs[k]->tenney : (err * 1e-2f + topPtrs[k]->tenney * 1e-4f);
 				cand.tiePenalty = includeRoot ? (err * 1e-3f) : 0.f;
 				fillCandidatePrimeExp(*topPtrs[k], cand);
+				if (mFlowWeight > 0.f) cand.rootTenney += mFlowWeight * distanceToChord(cand.primeExp, *mFlowRef);
 			}
 		}
 
@@ -1763,7 +1908,7 @@ struct XLimitJIAutotuner : Module {
 		std::sort(order.begin(), order.begin() + classes, [&](int a, int b) { return classTarget[a] < classTarget[b]; });
 
 		std::array<const Monzo*, PORT_MAX_CHANNELS> voiceMonzo{};
-		if (classes == 1) {
+		if (classes == 1 && mFlowWeight <= 0.f) {
 			// Only one note, doubled: tune it exactly like the single note
 			const Monzo* m = findClosestMonzoGuess(classTarget[0], bounds, eqOct);
 			classHarmonics[0] = m ? m->pitch : classTarget[0];
@@ -2217,7 +2362,7 @@ struct XLimitJIAutotuner : Module {
 		mMirrorButton = mirrorButton;
 		const int primeIdx = clamp(static_cast<int>(std::round(params[MIRROR_PRIME_PARAM].getValue()
 			+ (inputs[MIRROR_PRIME_INPUT].isConnected() ? inputs[MIRROR_PRIME_INPUT].getVoltage() * params[MIRROR_PRIME_CV_PARAM].getValue() : 0.f))), 0, mNumMirrorPrimes.load(std::memory_order_relaxed));
-		const int voicing = mMirrorVoicing.load(std::memory_order_relaxed);
+		const int voicing = clamp(static_cast<int>(std::round(params[MIRROR_VOICING_PARAM].getValue())), 0, vsworld::NUM_MIRROR_VOICINGS - 1);
 		const bool transpose = transposes();
 		const int follow = mirrorFollow();
 		// A single prime can only be reflected on the lattice, so its axis always moves in steps
@@ -2272,7 +2417,19 @@ struct XLimitJIAutotuner : Module {
 		const uint64_t scaleVersion = mScaleVersion.load(std::memory_order_relaxed);
 		const uint64_t maskVersion = mAudioMaskVer;
 		const ProcessMode mode = mActiveMode;
-		const ChordMode chordMode = (mode == MODE_GUESS && channels > 1) ? mChordMode : CHORD_OFF;
+
+		// Flow in steps with a little hysteresis, so noise on the CV does not solve the chord all the time
+		mFlowChordAge += dt;
+		const float flow = clamp(params[FLOW_PARAM].getValue()
+			+ (inputs[FLOW_INPUT].isConnected() ? inputs[FLOW_INPUT].getVoltage() * 0.2f * params[FLOW_CV_PARAM].getValue() : 0.f), 0.f, 1.f) * FLOW_STEPS;
+		const bool flowMoved = std::fabs(flow - static_cast<float>(mFlowStep)) > 0.75f;
+		if (flowMoved) {
+			mFlowStep = static_cast<int>(std::round(flow));
+			mUiFlowOn.store(mFlowStep > 0, std::memory_order_relaxed);
+		}
+
+		// With Flow a single voice is solved like a chord too: it follows the note before it
+		const ChordMode chordMode = (mode == MODE_GUESS && (channels > 1 || mFlowStep > 0)) ? mChordMode : CHORD_OFF;
 		const int modeKey = static_cast<int>(mode) + (static_cast<int>(chordMode) * 16);
 		const double modeParam = (mode == MODE_GUESS) ? mGuessBoundsOct
 			: (mode == MODE_REMAP) ? mRemapKeysPerOct
@@ -2372,7 +2529,11 @@ struct XLimitJIAutotuner : Module {
 				}
 			}
 
+			anyActiveChanged |= flowMoved;
+
 			if (anyActiveChanged) {
+				const bool onlyReleased = !anyNewNote && !globalDirty && !flowMoved && maskChanged;
+				beginFlow(anyNewNote, onlyReleased, activeCount, activeIdx, rootV, eqOct, scaleVersion);
 
 				if (activeCount >= 2) {
 					std::array<double, PORT_MAX_CHANNELS> activeTargets{};
@@ -2396,9 +2557,16 @@ struct XLimitJIAutotuner : Module {
 				}
 				else if (activeCount == 1) {
 					const int c = activeIdx[0];
-					const Monzo* m = findClosestMonzoGuess(static_cast<double>(keys[c]) - rootV, mGuessBoundsOct, eqOct);
-					const double h = m ? m->pitch : (static_cast<double>(keys[c]) - rootV);
-					fillPrimeExpArray(m, activeExps[0]);
+					double h = static_cast<double>(keys[c]) - rootV;
+					if (mFlowWeight > 0.f) {
+						const double target = h;
+						solveChordGuess(1, &target, mGuessBoundsOct, true, eqOct, &h, activeExps, solvedAvgHd);
+					}
+					else {
+						const Monzo* m = findClosestMonzoGuess(h, mGuessBoundsOct, eqOct);
+						if (m) h = m->pitch;
+						fillPrimeExpArray(m, activeExps[0]);
+					}
 					const float hF = static_cast<float>(h);
 					mCachedHarmonic[c] = hF;
 					mSolvedTargetV[c] = clampD(rootV + h, -10.0, 10.0);
@@ -2408,6 +2576,7 @@ struct XLimitJIAutotuner : Module {
 					mAnglesUsed[0].store(hF, std::memory_order_relaxed);
 				}
 
+				endFlow(onlyReleased, activeCount, activeIdx, eqOct);
 				mAnglesUsedCount.store(activeCount, std::memory_order_release);
 				solvedNow = true;
 			}
@@ -2481,7 +2650,7 @@ struct XLimitJIAutotuner : Module {
 		if (solvedNow || mirrorMoved) {
 			if (solvedNow) mLastAvgPairHd = solvedAvgHd;
 			// Releasing a note must not move the mirrored notes that are still held
-			const bool onlyReleased = solvedNow && !mirrorMoved && !globalDirty && !anyNewNote && (activeMask & ~mCachedActiveMask) == 0;
+			const bool onlyReleased = solvedNow && !mirrorMoved && !globalDirty && !flowMoved && !anyNewNote && (activeMask & ~mCachedActiveMask) == 0;
 			if (mMirrorOn && onlyReleased && !mMirrorTransposes) {
 				if (axisGlides) glideMirror(activeCount, activeIdx, rootV, eqOct, axisDelta, prevAxisKey);
 				publishMirrorAngles(activeCount, activeIdx, rootV);
@@ -4152,8 +4321,12 @@ struct OledCircleToggleButton : ParamWidget {
 };
 
 
-struct MirrorModeDropdown : ParamWidget {
-	MirrorModeDropdown() {
+// Axis mode and voicing. The menu texts are the ones of the switch, the panel shows the short ones.
+struct MirrorDropdown : ParamWidget {
+	std::vector<std::string> mShort;
+	bool mIsVoicing = false;
+
+	MirrorDropdown() {
 		box.size = mm2px(Vec(21.0f, 6.2f));
 	}
 
@@ -4166,11 +4339,13 @@ struct MirrorModeDropdown : ParamWidget {
 		std::shared_ptr<Font> font = (layer == 1) ? APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf")) : nullptr;
 		if (font) {
 			auto* mod = static_cast<XLimitJIAutotuner*>(module);
-			const bool transposes = mod && mod->transposes();
-			const NVGcolor col = transposes ? nvgRGBA(255, 190, 75, 245)
+			const int value = clamp(mod ? static_cast<int>(std::round(mod->params[paramId].getValue())) : 0, 0, static_cast<int>(mShort.size()) - 1);
+			NVGcolor col = (value > 0) ? nvgRGBA(255, 190, 75, 245)
 				: XLimitJIAutotuner::resolveDarkTheme(mod) ? nvgRGBA(242, 230, 255, 245) : nvgRGBA(232, 242, 255, 245);
+			// A transposition keeps the voicing that is played
+			if (mIsVoicing && mod && mod->transposes()) col.a *= 0.4f;
 			const float cy = box.size.y * 0.5f;
-			OledPillHelper::drawCenteredText(args.vg, font->handle, (box.size.x - mm2px(3.2f)) * 0.5f + mm2px(0.4f), cy, transposes ? "TRANSPOSE" : "INVERSION", 9.0f, col);
+			OledPillHelper::drawCenteredText(args.vg, font->handle, (box.size.x - mm2px(3.2f)) * 0.5f + mm2px(0.4f), cy, mShort[value].c_str(), 9.0f, col);
 			const float ax = box.size.x - mm2px(2.0f);
 			nvgBeginPath(args.vg);
 			nvgMoveTo(args.vg, ax - mm2px(0.95f), cy - mm2px(0.37f));
@@ -4187,17 +4362,17 @@ struct MirrorModeDropdown : ParamWidget {
 		engine::ParamQuantity* pq = getParamQuantity();
 		if (pq && e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT && (e.mods & RACK_MOD_MASK) == 0) {
 			ui::Menu* menu = createMenu();
-			menu->addChild(createMenuLabel("Axis mode"));
-			static const char* labels[2] = {"Inversion (mirrors the notes)", "Transposition (shifts the notes)"};
-			for (int i = 0; i < 2; i++) {
-				menu->addChild(createCheckMenuItem(labels[i], "",
-					[=]() { return (pq->getValue() >= 0.5f) == (i == 1); },
+			auto* sq = static_cast<engine::SwitchQuantity*>(pq);
+			menu->addChild(createMenuLabel(pq->name));
+			for (int i = 0; i < static_cast<int>(sq->labels.size()); i++) {
+				menu->addChild(createCheckMenuItem(sq->labels[i], "",
+					[=]() { return static_cast<int>(std::round(pq->getValue())) == i; },
 					[=]() {
 						const float old = pq->getValue();
 						if (old == static_cast<float>(i)) return;
 						pq->setValue(static_cast<float>(i));
 						auto* h = new history::ParamChange;
-						h->name = "change axis mode";
+						h->name = mIsVoicing ? "change mirror voicing" : "change axis mode";
 						h->moduleId = module->id;
 						h->paramId = paramId;
 						h->oldValue = old;
@@ -4217,6 +4392,7 @@ struct MirrorModeDropdown : ParamWidget {
 struct MirrorReadout : Widget {
 	XLimitJIAutotuner* mModule = nullptr;
 	bool mIsPrime = false;
+	bool mIsFlow = false;
 
 	void draw(const DrawArgs& args) override {
 		OledPillHelper::drawSlot(args.vg, 0.f, 0.f, box.size.x, box.size.y, XLimitJIAutotuner::resolveDarkTheme(mModule));
@@ -4227,13 +4403,18 @@ struct MirrorReadout : Widget {
 		std::shared_ptr<Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
 		if (layer != 1 || !font) return;
 		const bool isDark = XLimitJIAutotuner::resolveDarkTheme(mModule);
-		const bool on = !mModule || mModule->mUiMirrorOn.load(std::memory_order_relaxed);
+		const bool on = !mModule || (mIsFlow ? mModule->mUiFlowOn.load(std::memory_order_relaxed) : mModule->mUiMirrorOn.load(std::memory_order_relaxed));
 		std::string value = mIsPrime ? "all" : "C <> G", hint = mIsPrime ? "primes" : "negative harmony";
 		if (mModule && mIsPrime) {
 			const int idx = mModule->mUiMirrorPrime.load(std::memory_order_relaxed);
 			value = mModule->mirrorPrimeText(idx);
 			if (idx > 0 && value != "all") value = value.substr(5); // "only 5" -> "5"
 			hint = (idx > 0) ? "prime" : "primes";
+		}
+		else if (mIsFlow) {
+			const float hd = mModule ? mModule->mUiFlowHd.load(std::memory_order_relaxed) : 1.6f;
+			value = (hd < 0.f) ? "-" : string::f("%.1f", hd);
+			hint = "to last";
 		}
 		else if (mModule) {
 			const int axis = mModule->mUiMirrorAxis.load(std::memory_order_relaxed);
@@ -4305,15 +4486,17 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 
 		// === Column 3 (x = 171.5..208.9 mm): Mirror ===
 		using M = XLimitJIAutotuner;
-		auto addReadout = [&](float x, float w, bool isPrime) {
+		auto addReadout = [&](float x, float w, bool isPrime, bool isFlow = false) {
 			auto* readout = createWidget<MirrorReadout>(mm2px(Vec(x, 21.6f)));
 			readout->box.size = mm2px(Vec(w, 8.6f));
 			readout->mModule = module;
 			readout->mIsPrime = isPrime;
+			readout->mIsFlow = isFlow;
 			addChild(readout);
 		};
 		addReadout(171.5f, 24.9f, false);
 		addReadout(197.0f, 11.9f, true);
+		addReadout(212.2f, 11.9f, false, true);
 
 		addParam(createLightParamCentered<VCVLightBezelLatch<YellowLight>>(mm2px(Vec(177.5f, 50.0f)), module, M::MIRROR_PARAM, M::MIRROR_LIGHT));
 		addInput(createInputCentered<AutotunerPort>(mm2px(Vec(177.5f, 85.8f)), module, M::MIRROR_GATE_INPUT));
@@ -4327,6 +4510,9 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		};
 		addFader(190.2f, M::MIRROR_AXIS_PARAM, M::MIRROR_AXIS_CV_PARAM, M::MIRROR_AXIS_INPUT, nvgRGB(255, 204, 78), nvgRGB(235, 165, 30), 7.f / 12.f, 13);
 		addFader(202.9f, M::MIRROR_PRIME_PARAM, M::MIRROR_PRIME_CV_PARAM, M::MIRROR_PRIME_INPUT, nvgRGB(190, 115, 255), nvgRGB(145, 70, 235), 0.f, 9);
+
+		// === Column 4 (x = 212.0..224.1 mm): how a chord follows the last one ===
+		addFader(218.1f, M::FLOW_PARAM, M::FLOW_CV_PARAM, M::FLOW_INPUT, nvgRGB(110, 240, 190), nvgRGB(20, 175, 125), 0.f, 5);
 
 		// === Bottom Row (y = 100.0..122.5 mm) ===
 		// Under Col 1 (4.6..84.0): In Box (V/Oct, Gate, Root) + Guess/Remap controls
@@ -4346,8 +4532,14 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(123.3f, 111.5f)), module, M::VOUT_OUTPUT));
 		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(137.5f, 111.5f)), module, M::VROOT_OUTPUT));
 
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<YellowLight>>>(mm2px(Vec(151.8f, 111.5f)), module, M::MIRROR_QUANTIZE_PARAM, M::MIRROR_QUANTIZE_LIGHT));
-		addParam(createParamCentered<MirrorModeDropdown>(mm2px(Vec(168.0f, 111.5f)), module, M::MIRROR_MODE_PARAM));
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<YellowLight>>>(mm2px(Vec(156.1f, 110.0f)), module, M::MIRROR_QUANTIZE_PARAM, M::MIRROR_QUANTIZE_LIGHT));
+		auto* axisMode = createParamCentered<MirrorDropdown>(mm2px(Vec(177.9f, 104.5f)), module, M::MIRROR_MODE_PARAM);
+		axisMode->mShort = {"INVERSION", "TRANSPOSE"};
+		addParam(axisMode);
+		auto* voicing = createParamCentered<MirrorDropdown>(mm2px(Vec(177.9f, 114.7f)), module, M::MIRROR_VOICING_PARAM);
+		voicing->mShort = {"CHORD", "NOTE", "REAL INV"};
+		voicing->mIsVoicing = true;
+		addParam(voicing);
 	}
 
 	void step() override {
@@ -4382,21 +4574,6 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 					subMenu->addChild(createCheckMenuItem(followLabels[i], "",
 						[=]() { return module->mMirrorFollow.load(std::memory_order_relaxed) == i; },
 						[=]() { module->mMirrorFollow.store(i, std::memory_order_relaxed); }
-					));
-				}
-			}
-		));
-
-		static const char* voicingLabels[vsworld::NUM_MIRROR_VOICINGS] = {
-			"Keep chord position (least movement)", "Each note on its own (nearest octave)", "Real inversion (up becomes down)"
-		};
-		static const char* voicingShort[vsworld::NUM_MIRROR_VOICINGS] = {"Chord", "Note", "Inversion"};
-		menu->addChild(createSubmenuItem("Mirror voicing", voicingShort[clamp(module->mMirrorVoicing.load(std::memory_order_relaxed), 0, vsworld::NUM_MIRROR_VOICINGS - 1)],
-			[=](Menu* subMenu) {
-				for (int i = 0; i < vsworld::NUM_MIRROR_VOICINGS; i++) {
-					subMenu->addChild(createCheckMenuItem(voicingLabels[i], "",
-						[=]() { return module->mMirrorVoicing.load(std::memory_order_relaxed) == i; },
-						[=]() { module->mMirrorVoicing.store(i, std::memory_order_relaxed); }
 					));
 				}
 			}

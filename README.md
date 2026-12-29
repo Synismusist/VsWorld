@@ -6,7 +6,7 @@ Plugin for VCV Rack 2.
 
 ## X-Limit JI Autotuner
 
-**X-Limit JI Autotuner** is a 42 HP **Adaptive Just-Intonation & Harmonic Intelligence Engine** that snaps monophonic or 16-voice polyphonic 1V/Oct pitches to an arbitrary X-Limit Monzo lattice — with playable reflections (negative harmony, P / R / L, single primes), interactive circle click-masking, Scala `.scl` export, and a virtual chord root output.
+**X-Limit JI Autotuner** is a 45 HP **Adaptive Just-Intonation & Harmonic Intelligence Engine** that snaps monophonic or 16-voice polyphonic 1V/Oct pitches to an arbitrary X-Limit Monzo lattice — with playable reflections (negative harmony, P / R / L, single primes), interactive circle click-masking, Scala `.scl` export, and a virtual chord root output.
 
 ![X-Limit JI Autotuner (Dark Panel)](docs/panel_dark.png)
 
@@ -39,6 +39,7 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
 - **Out — V/Oct** *(Poly)*: Tuned X-Limit JI 1V/Oct output (mirrored if `Mirror` is on, including pitch-bend).
 - **Out — V-Root** *(Mono V/Oct)*: Automatic **Virtual Chord Fundamental** — computes the true acoustic root of any held chord (even inversions!) folded cleanly into the bass register.
 - **In — Mirror `Gate`, `Axis`, `Prime`:** The gate flips the `Mirror` button while it is high (e.g. every second bar). At full attenuverter, `Axis` follows 1V/Oct and `Prime` by one position per volt.
+- **In — `Flow`** *(±5 V)*: Moves the `Flow` fader, scaled by its attenuverter.
 
 ### Mirror (Right Column)
 
@@ -49,7 +50,12 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
   - **Right-click → `Mirror axis follows the chord`:** Instead of the fader, the played triad sets the axis and leads to its neighbors with two common tones: `C > Cm` (P), `C > Am` (R), `C > Em` (L), and back again from minor to major.
   - **`Prime`:** Mirrors all primes, or only one. `only 5` turns the thirds around and leaves the fifths alone.
   - **Tuning Circle:** The gold line is the axis. Drag it by its handles to turn it. Played notes are drawn faintly, mirrored notes brightly.
-  - **Right-click → `Mirror voicing`:** `Chord` (default) deals the mirrored notes out so that every voice moves as little as possible, `Note` always gives a key its own reflection in the nearest octave, and `Inversion` turns melodies upside down for real.
+  - **`Voicing`:** `Chord` (default) deals the mirrored notes out so that every voice moves as little as possible, `Note` always gives a key its own reflection in the nearest octave, and `Real Inv` turns melodies upside down for real. Without effect in `Transpose`.
+- **`Flow` (right of Mirror):** Without it, every chord is tuned on its own. Flow also counts the **harmonic (Tenney) distance to the chord before it**, so tunings lead smoothly from one chord to the next.
+  - **0 %:** Every chord finds its own purest tuning. **Middle:** Among similarly pure tunings, the one closer to the last chord wins. **100 %:** Common tones practically always stay where they are, even if the new chord gets a little rougher. Example: from Dm to G, the D moves up by 22 cents without Flow and stays put with it.
+  - It only uses notes of your table (and respects muted ones), so the tuning never drifts away. It has the most to choose from when the table holds several variants per key.
+  - Works with `Guess` in `CHORD + ROOT` and `CHORD FREE`, also for single notes: each one follows the note before it. Notes played within 60 ms count as one chord.
+  - The readout shows how far the notes are from the last chord on average, `0` = only common tones.
 - **Pitch-bend:** With `Gate` patched, pitch wheel and vibrato of held notes always pass through untouched. A bend that comes to rest on another key is tuned to that key.
 - **`Hold` (right-click):** Latches the notes. With `Gate` patched, only a new gate updates them.
 - **Scala Export (right-click):** Exports the current tuning as **Scala (`.scl`)**.
@@ -57,7 +63,7 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
 ### Parameters & Modes
 
 - **Harmonics (`a_n`, `b_n`)**: Numerator (*Harmonic*) and denominator (*Subharmonic*) for each of the 8 generators (`1..1024`), with an inline OLED `a/b` readout per row. Default generators are the first 8 primes (`2, 3, 5, 7, 11, 13, 17, 19`).
-- **Monzo Range (`x_min`, `x_max`)**: Lower and upper exponent bounds (`-30..30`) for each generator, with an inline OLED `min..max` readout per row (inactive `0..0` rows dim automatically).
+- **Range (`min`, `max`)**: How many steps of each interval may be stacked down and up (`-30..30`, the exponents `x_min` and `x_max` of the monzos), with an inline OLED `Steps` readout (`min..max`) per row (inactive `0..0` rows dim automatically).
   - Row LEDs light up red if `x_min > x_max`.
   - The top **Monzo** LED (and all row LEDs) light up red if the total number of generated monzos exceeds the configured table limit (default `1,000,000`; configurable up to `100,000,000` in the right-click menu).
 - **Default mode** (*Guess* and *Remap* both off): Quantizes each input pitch to the closest available pitch in the generated tuning list.
@@ -167,7 +173,7 @@ A 66 HP flagship **16-Voice Polyphonic Additive & Physical-Modeling Monzo Synthe
 
 - **Automatic VCV Expander Link (`Link`):** Place **X-Limit Monzo VCO** directly to the **left or right** of **X-Limit JI Autotuner** or **X-Limit Chord Scales** and the OLED turns green, automatically inheriting all 8 active generators, bounds, Tenney metric (2:1–19:1), polyphonic `Gate` activity, **and the quantized polyphonic `V/Oct` output** (both `V/Oct` and `Gate` are normalled whenever unplugged — patching a local cable overrides each). When linked to **X-Limit Chord Scales**, pick **`Expander V/Oct source` (`Auto (Left=Melody, Right=Chord)` / `Chord` / `Melody`)** in the VCO's right-click menu.
 - **Interactive Spectrum & Dissonance OLED:** Displays the colored Monzo partial spectrum + glowing cyan **Formant response overlay** + live **Sethares Dissonance Curve** (updating live with `Stretch` & `Formant`) and active polyphonic interval markers, plus **direct mouse-drag partial editing** (drag across the upper spectrum bars to boost or mute individual partials; right-click or press `Clr` to reset).
-- **Standalone 8-Row Table & Lattice Mode Dropdown (`OVERTONE` / `SUBHARMONIC` / `FULL LATTICE`):** Full 8-row generator matrix (`a/b` up to `1024` + `Depth`), aligned 1-to-1 with X-Limit JI Autotuner, plus adaptive polyphonic Plomp-Levelt **`De-Rough`** (`+ CV`), **`Partials`** (`4..128`), **`Spread`** (`0..200c`), **`Tilt`**, and **`Tenney`** — each with its own paired bipolar `±` attenuverter and `CV` jack.
+- **Standalone 8-Row Table & Lattice Mode Dropdown (`OVERTONE` / `SUBHARMONIC` / `FULL LATTICE`):** Full 8-row generator matrix (`a/b` up to `1024` + `Range`), aligned 1-to-1 with X-Limit JI Autotuner, plus adaptive polyphonic Plomp-Levelt **`De-Rough`** (`+ CV`), **`Partials`** (`4..128`), **`Spread`** (`0..200c`), **`Tilt`**, and **`Tenney`** — each with its own paired bipolar `±` attenuverter and `CV` jack.
 - **Spectral Sculpt & Space Flagship Deck (Right Column):**
   - **Dropdowns & Mode Switches:** **`Formant`** (`Off`, `Vocal u-o-a-e-i`, `Choir`, `Bowed String`, `Bell`, `Comb / Phaser`), **`Phase`** (`Zero`, `Warm` golden-angle low-crest bass, `Dispersed` Schroeder liquid phase, `Free` ensemble), **`KeyTrk`** (fixed acoustic body vs. pitch-tracked formant), and **`Clr`** (reset manual OLED partial edits).
   - **14 Color-Coded Vertical Cosmic Faders + 14 Paired Bipolar CV Attenuverters & CV Jacks in 3 Banks:**
