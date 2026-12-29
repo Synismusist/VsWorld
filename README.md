@@ -6,7 +6,7 @@ Plugin for VCV Rack 2.
 
 ## X-Limit JI Autotuner
 
-**X-Limit JI Autotuner** is a 60 HP flagship **Adaptive Just-Intonation & Harmonic Intelligence Engine** that snaps monophonic or 16-voice polyphonic 1V/Oct pitches to an arbitrary X-Limit Monzo lattice — with common-tone adaptive comma memory, choral retune glide, vibrato pass-through, dynamic Tenney complexity filtering, interactive circle click-masking, dual `A/B` tunings, Scala `.scl` export, and 6 harmonic outputs.
+**X-Limit JI Autotuner** is a 42 HP **Adaptive Just-Intonation & Harmonic Intelligence Engine** that snaps monophonic or 16-voice polyphonic 1V/Oct pitches to an arbitrary X-Limit Monzo lattice — with playable reflections (negative harmony, P / R / L, single primes), interactive circle click-masking, Scala `.scl` export, and a virtual chord root output.
 
 ![X-Limit JI Autotuner (Dark Panel)](docs/panel_dark.png)
 
@@ -36,26 +36,23 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
 - **In — V/Oct**: Monophonic or polyphonic 1V/Oct pitch input to be quantized.
 - **In — Gate** *(optional)*: Polyphonic gate input (`>= 0.5 V`). When connected, only currently held voices participate in pairwise Tenney chord optimization (`Chord + Root` / `Chord Free`) and glow in the Tuning Circle, while released voices hold their last quantized pitch for clean ADSR release tails. Leave disconnected to treat all polyphonic channels as active.
 - **In — Root**: 1V/Oct reference root voltage ($V_R$). Leave disconnected (`0 V` / C4) or feed a fixed pitch for **static just intonation**, or modulate it with a bassline / chord root for **dynamic just intonation**.
-- **Out — V/Oct** *(Poly)*: Tuned X-Limit JI 1V/Oct output (with Pull, Adaptive Comma Memory, Vibrato pass-through, and Retune glide).
-- **Out — Trig** *(Poly)*: Fires a crisp 10 V / 10 ms trigger whenever a voice snaps to a new Monzo ratio.
+- **Out — V/Oct** *(Poly)*: Tuned X-Limit JI 1V/Oct output (mirrored if `Mirror` is on, including pitch-bend).
 - **Out — V-Root** *(Mono V/Oct)*: Automatic **Virtual Chord Fundamental** — computes the true acoustic root of any held chord (even inversions!) folded cleanly into the bass register.
-- **Out — HD** *(Mono CV, 0–10 V)*: Live **Tenney Harmonic Distance / Tension CV** of the active chord (consonant `5/4` triads = low voltage, exotic `11/7` or `13/8` chords = high voltage — patch directly into Monzo VCO `Fold CV`, `Formant CV`, or filters!).
-- **Out — Δ¢** *(Poly CV, ±5 V)*: Exact cent correction (`V_out - V_in`, `1 V` per `10 cents`) per voice. With `Transpose` active, `V_in` counts as already transposed.
-- **Out — Drift** *(Mono CV, ±5 V)*: Live accumulated comma drift in Adaptive JI mode (`1 V` per `10 cents`).
-- **In — A/B Trig & 6 Bipolar CV Inputs (`Pul`, `Mem`, `Grv` | `Rtn`, `Vib`, `Lim`):** Live `A ↔ B` tuning switching plus full `±5 V` CV modulation with bipolar attenuverters on all 6 flagship faders.
+- **In — Mirror `Gate`, `Axis`, `Prime`:** The gate flips the `Mirror` button while it is high (e.g. every second bar). At full attenuverter, `Axis` follows 1V/Oct and `Prime` by one position per volt.
 
-### Adaptive Intonation & Performance Deck (Right Column)
+### Mirror (Right Column)
 
-- **Quick Tuning `Preset` Dropdown & Microtonal `Transpose`:** Load 10 built-in X-Limit tuning systems (`5-Limit Chromatic`, `7-Limit`, `11-Limit`, `13-Limit`, `19-Limit`, `Pythagorean`, `Bohlen-Pierce 3:1`, `Septimal Blues`, `31-EDO`, `Harmonic Series 1–16`) directly from the panel, transpose the tuned output by exact ratios or commas (`±Oct`, `±3/2`, `±4/3`, `±5/4`, `±81/80`, `±64/63`), latch notes with **`Hold`**, reset comma drift with **`Rst`**, or clear muted circle degrees with **`Clr`**.
-- **`ADAPTIVE JI` Bank (`Pull`, `Memory`, `Gravity`):**
-  - **`Pull` (0–100 %):** Morph smoothly from raw input (e.g. 12-TET) into 100 % pure Just Intonation.
-  - **`Memory` (0–100 %):** Dynamic common-tone comma memory — locks shared pitches across chord changes (`C → Am → Dm → G → C`) so chords stay beat-free without comma jumps.
-  - **`Gravity` (0–100 %):** Gently pulls accumulated comma drift back toward your reference `Root` over time (at `50 %`, about a quarter of the drift every 2 seconds).
-- **`EXPRESSION` Bank (`Retune`, `Vibrato`, `Limit`):**
-  - **`Retune` (0–500 ms):** Exponential choral/string-quartet JI lock-in glide.
-  - **`Vibrato` (0–100 %):** Expressive pitch-bend & vibrato pass-through around the pure JI target without stair-stepping.
-  - **`Limit` (0–100 %):** Dynamic Tenney complexity ceiling sweeping smoothly from pure 3/5-limit consonance to full exotic X-Limit ratios. If no allowed (or unmuted) pitch lies inside the *Guess* window, the nearest allowed pitch outside it is used.
-- **`Tuning A / B` Snapshots & Scala Export:** Store and recall two complete tuning systems (click to switch, `Shift+Click` to overwrite, or toggle via `A/B` trigger), and export any custom tuning directly to **Scala (`.scl`)** from the right-click menu.
+- **`Mirror`:** Reflects everything you play around an axis, live. The reflection happens in the Just Intonation lattice (all exponents are turned around), so a mirrored chord is exactly as pure as the played one. With the default axis this is **negative harmony** in C: `C → Cm`, `F → Gm`, `G → Fm`, `Am → Eb`, `G7 → Fm6`, and `4:5:6:7` becomes its undertone twin.
+  - **`Axis`:** Turns the axis around the root without steps, once around the circle and back to where it started. The readout shows the two notes that swap places (`C <> G` = negative harmony, `C <> C` = flipped around the root itself) and how far the axis is away from that position in cents. The 12 marks are pure positions. In between, a mirrored chord stays just as pure in itself but slides against the root. Held notes slide along.
+  - **`Axis Mode`:** `Inversion` mirrors the notes. `Transpose` shifts all of them by the same interval instead, from the root to the note the axis points at (`C > G` = up a fifth). In the circle the axis becomes a single hand, and CV is not wrapped around: at full attenuverter it transposes 1V/Oct, also downwards.
+  - **`Quantize`:** The axis clicks into the 12 pure positions, also with CV. A single `Prime` is always mirrored this way.
+  - **Right-click → `Mirror axis follows the chord`:** Instead of the fader, the played triad sets the axis and leads to its neighbors with two common tones: `C > Cm` (P), `C > Am` (R), `C > Em` (L), and back again from minor to major.
+  - **`Prime`:** Mirrors all primes, or only one. `only 5` turns the thirds around and leaves the fifths alone.
+  - **Tuning Circle:** The gold line is the axis. Drag it by its handles to turn it. Played notes are drawn faintly, mirrored notes brightly.
+  - **Right-click → `Mirror voicing`:** `Chord` (default) deals the mirrored notes out so that every voice moves as little as possible, `Note` always gives a key its own reflection in the nearest octave, and `Inversion` turns melodies upside down for real.
+- **Pitch-bend:** With `Gate` patched, pitch wheel and vibrato of held notes always pass through untouched. A bend that comes to rest on another key is tuned to that key.
+- **`Hold` (right-click):** Latches the notes. With `Gate` patched, only a new gate updates them.
+- **Scala Export (right-click):** Exports the current tuning as **Scala (`.scl`)**.
 
 ### Parameters & Modes
 
@@ -82,7 +79,7 @@ The OLED display visualizes the generated tuning system and currently active voi
 
 - **Outer ring (Interactive Click-Mask):** Allowed pitches in the scale. The circle spans one equave of the Tenney metric (`2:1`, or e.g. `3:1` for Bohlen-Pierce). **Left-click any spoke** in circle mode to mute/unmute that pitch class (muted notes dim with a coral marker); right-click the circle or press `Clr` to clear all mutes.
 - **Inner ring:** Active quantized voices.
-- **Live Corner & Ratio HUD:** Displays `PITCH`/`FREQ`, live **Tenney `HD` & Comma Drift**, `1 OCT`/`3 OCT`, live exact **Monzo ratios (`1/1 5/4 3/2 15/8`)**, and visible/active note count.
+- **Live Corner & Ratio HUD:** Displays `PITCH`/`FREQ`, live **Tenney `HD`**, `1 OCT`/`3 OCT`, live exact **Monzo ratios (`1/1 5/4 3/2 15/8`)**, and visible/active note count.
 
 ### Factory Presets
 
@@ -166,17 +163,23 @@ For more background on 5-limit and X-limit just intonation, check out this artic
 
 ![X-Limit Monzo VCO](docs/vco_monzo_dark.png)
 
-A 66 HP flagship **16-Voice Polyphonic Additive & Physical-Modeling Monzo Synthesizer** that derives its partial spectrum directly from an arbitrary **X-Limit Monzo lattice**, sculpted by **Tenney harmonic height**, minimum cent spacing (`Spread`), spectral formants, wavefolding, inharmonic stretch, stereo partial panning, organic spectral breath, and a per-partial Attack/Decay/Damp physical envelope — with dedicated bipolar CV attenuverters and CV jacks on **all 13 sculpt faders**.
+A 66 HP flagship **16-Voice Polyphonic Additive & Physical-Modeling Monzo Synthesizer** that derives its partial spectrum directly from an arbitrary **X-Limit Monzo lattice**, sculpted by **Tenney harmonic height**, minimum cent spacing (`Spread`), spectral formants, wavefolding, inharmonic stretch, stereo partial panning, organic spectral breath, and a per-partial Attack/Decay/Damp physical envelope — with dedicated bipolar CV attenuverters and CV jacks on **all 14 sculpt faders**, plus a living **supersaw swarm** around every partial.
 
 - **Automatic VCV Expander Link (`Link`):** Place **X-Limit Monzo VCO** directly to the **left or right** of **X-Limit JI Autotuner** or **X-Limit Chord Scales** and the OLED turns green, automatically inheriting all 8 active generators, bounds, Tenney metric (2:1–19:1), polyphonic `Gate` activity, **and the quantized polyphonic `V/Oct` output** (both `V/Oct` and `Gate` are normalled whenever unplugged — patching a local cable overrides each). When linked to **X-Limit Chord Scales**, pick **`Expander V/Oct source` (`Auto (Left=Melody, Right=Chord)` / `Chord` / `Melody`)** in the VCO's right-click menu.
 - **Interactive Spectrum & Dissonance OLED:** Displays the colored Monzo partial spectrum + glowing cyan **Formant response overlay** + live **Sethares Dissonance Curve** (updating live with `Stretch` & `Formant`) and active polyphonic interval markers, plus **direct mouse-drag partial editing** (drag across the upper spectrum bars to boost or mute individual partials; right-click or press `Clr` to reset).
 - **Standalone 8-Row Table & Lattice Mode Dropdown (`OVERTONE` / `SUBHARMONIC` / `FULL LATTICE`):** Full 8-row generator matrix (`a/b` up to `1024` + `Depth`), aligned 1-to-1 with X-Limit JI Autotuner, plus adaptive polyphonic Plomp-Levelt **`De-Rough`** (`+ CV`), **`Partials`** (`4..128`), **`Spread`** (`0..200c`), **`Tilt`**, and **`Tenney`** — each with its own paired bipolar `±` attenuverter and `CV` jack.
 - **Spectral Sculpt & Space Flagship Deck (Right Column):**
   - **Dropdowns & Mode Switches:** **`Formant`** (`Off`, `Vocal u-o-a-e-i`, `Choir`, `Bowed String`, `Bell`, `Comb / Phaser`), **`Phase`** (`Zero`, `Warm` golden-angle low-crest bass, `Dispersed` Schroeder liquid phase, `Free` ensemble), **`KeyTrk`** (fixed acoustic body vs. pitch-tracked formant), and **`Clr`** (reset manual OLED partial edits).
-  - **13 Color-Coded Vertical Cosmic Faders + 13 Paired Bipolar CV Attenuverters & CV Jacks in 3 Banks:**
+  - **14 Color-Coded Vertical Cosmic Faders + 14 Paired Bipolar CV Attenuverters & CV Jacks in 3 Banks:**
     - **`SPECTRAL` (`Frm`, `Rso`, `Fld`, `Str`, `Prm`):** **`Formant`** (vowel/body center sweep), **`Reso`** (formant resonance/emphasis), **`Fold`** (smooth trigonometric wavefolder + warm drive on pure JI partials), **`Stretch`** (inharmonic warp from pure JI to piano/bells/gongs), and **`Prime`** (`-100%` pure 2/3 quint warmth ↔ `+100%` 5/7/11/13+ upper-prime sparkle).
     - **`ENVELOPE` (`Atk`, `Dcy`, `Dmp`):** **`Attack`** (instant pluck → slow swelling pad/choir attack), **`Decay`** (`0%` continuous drone VCO → per-partial physical-modeling pluck/bell triggered by `Gate` or pitch changes), and **`Damp`** (high-partial spectral damping from shimmering bell to warm nylon pluck).
-    - **`SPACE & VOICE` (`Wid`, `Drf`, `Brt`, `Sub`, `Mrp`):** **`Width`** (constant-power spectral stereo partial panning with centered bass fundamental), **`Drift`** (organic upper-partial micro-detune while fundamental stays 100% pure JI), **`Breath`** (internal per-voice organic spectral animation), **`Sub`** (equave-aware sub-fundamental `-1 Oct` or `-1 Tritave 1/3` in Bohlen-Pierce), and **`Morph`** (continuous, jump-free **`A ↔ B`** spectral timbre morph with live panel offset).
+    - **`SPACE & VOICE` (`Wid`, `Drf`, `Brt`, `Sub`, `Mrp`, `Spr`):** **`Width`** (constant-power spectral stereo partial panning with centered bass fundamental), **`Drift`** (organic upper-partial micro-detune while fundamental stays 100% pure JI), **`Breath`** (internal per-voice organic spectral animation), **`Sub`** (equave-aware sub-fundamental `-1 Oct` or `-1 Tritave 1/3` in Bohlen-Pierce), and **`Morph`** (continuous, jump-free **`A ↔ B`** spectral timbre morph with live panel offset).
+- **Supersaw (`Super` fader, `Voices`, `Detune`):** surrounds every partial with detuned copies. `Super` sets their level (`0%` = off, no extra CPU), `Voices` their number (`1`-`16`), and `Detune` the spacing between neighbouring voices (`1`-`40` cents), each with attenuverter and CV.
+  - Odd counts keep the pure partial in the middle. Even counts have no middle voice, so the pure partial fades out as `Super` rises.
+  - The copies wander slowly at random, while their average stays on the exact JI pitch. `Width` spreads them in stereo.
+  - Partials shared by several notes of a just chord move together, so the chord moves as one sound.
+  - Right-click → **`Supersaw beating`**: `Harmonic` (default) reduces the detune towards the top in octave steps, so beat rates stay in just ratios. `Classic` gives all partials the same detune in cents.
+  - For a classic supersaw use `OVERTONE`, `Tilt` around `1`, `Tenney` at `0%`, 64 or more `Partials`, a low `Spread`, and enable the higher primes in the table.
 - **Unified Bottom Row (`In`, `Pitch`/`Fine`, Inline `FM`, `Timbre A/B`, 5-Jack `Out`):** Polyphonic `V/Oct`, `Gate`, phase-reset `Sync`, inline multi-mode `FM` (`FM` → `FM ±` → `TZ-FM` / `PM` / `SELF`, automatically engaging stabilized Self-Feedback when `FM` is unplugged), **`Timbre A / B`** snapshot capture buttons (plus `Recall A / B` & `Unlock A` in the context menu), and 5-jack `Out` (**`Poly L`**, **`Poly R`**, **`Mix L`**, **`Mix R`**, plus dedicated clean polyphonic **`Sub`** output, ±5 V).
 
 ---

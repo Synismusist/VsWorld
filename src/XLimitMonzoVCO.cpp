@@ -1,6 +1,7 @@
 #include "plugin.hpp"
 #include "MonzoFlagshipDsp.hpp"
 #include "SetharesDsp.hpp"
+#include "MonzoSwarm.hpp"
 #include "VsWorldExpander.hpp"
 #include "VsWorldUi.hpp"
 
@@ -132,6 +133,14 @@ struct XLimitMonzoVCO : Module {
 		BREATH_CV_PARAM,
 		DAMP_CV_PARAM,
 		SUB_CV_PARAM,
+
+		// Supersaw swarm (appended)
+		SUPER_PARAM,
+		SUPER_CV_PARAM,
+		VOICES_PARAM,
+		VOICES_CV_PARAM,
+		DETUNE_PARAM,
+		DETUNE_CV_PARAM,
 		PARAMS_LEN
 	};
 	enum InputId {
@@ -160,6 +169,9 @@ struct XLimitMonzoVCO : Module {
 		BREATH_CV_INPUT,
 		DAMP_CV_INPUT,
 		SUB_CV_INPUT,
+		SUPER_CV_INPUT,
+		VOICES_CV_INPUT,
+		DETUNE_CV_INPUT,
 		INPUTS_LEN
 	};
 	enum OutputId {
@@ -218,6 +230,9 @@ struct XLimitMonzoVCO : Module {
 		float fold = 0.f;
 		float attack = 0.f;
 		float breath = 0.f;
+		float superAmt = 0.f;
+		float superVoices = 7.f;
+		float superCents = 10.f;
 		std::array<float, MAX_PARTIALS> userGain{};
 
 		TimbreSnapshot() {
@@ -329,6 +344,11 @@ struct XLimitMonzoVCO : Module {
 	float mEffFold = 0.f;
 	float mEffAttack = 0.f;
 	float mEffBreath = 0.f;
+	float mEffSuper = 0.f;
+	int mEffSuperVoices = 7;
+	float mEffSuperCents = 10.f;
+	MonzoSwarm<MAX_PARTIALS> mSwarm;
+	std::atomic<bool> mSwarmHarmonic{true};
 	int mActiveEquavePrime = 2;
 	bool mPerVoiceShapeDirty = true;
 	PreparedFormant mPreparedFormantA{};
@@ -493,6 +513,13 @@ struct XLimitMonzoVCO : Module {
 		configParam(BREATH_CV_PARAM, -1.f, 1.f, 0.f, "Organic Breath CV Attenuverter", "%", 0.f, 100.f);
 		configParam(DAMP_CV_PARAM, -1.f, 1.f, 0.f, "High-Partial Damp CV Attenuverter", "%", 0.f, 100.f);
 		configParam(SUB_CV_PARAM, -1.f, 1.f, 0.f, "Equave Sub Level CV Attenuverter", "%", 0.f, 100.f);
+		configParam(SUPER_PARAM, 0.f, 1.f, 0.f, "Supersaw (level of the detuned voices around every partial)", "%", 0.f, 100.f);
+		configParam(SUPER_CV_PARAM, -1.f, 1.f, 0.f, "Supersaw CV Attenuverter", "%", 0.f, 100.f);
+		configParam(VOICES_PARAM, 1.f, 16.f, 7.f, "Supersaw voices (even counts have no pure voice in the middle)");
+		paramQuantities[VOICES_PARAM]->snapEnabled = true;
+		configParam(VOICES_CV_PARAM, -1.f, 1.f, 0.f, "Supersaw Voices CV Attenuverter", "%", 0.f, 100.f);
+		configParam(DETUNE_PARAM, 1.f, 40.f, 10.f, "Supersaw spacing between neighbouring voices", " cents");
+		configParam(DETUNE_CV_PARAM, -1.f, 1.f, 0.f, "Supersaw Spacing CV Attenuverter", "%", 0.f, 100.f);
 
 		configLight(LINK_LIGHT, "Expander Linked");
 		configLight(DEROUGH_LIGHT, "De-Rough Active");
@@ -527,6 +554,9 @@ struct XLimitMonzoVCO : Module {
 		configInput(BREATH_CV_INPUT, "Organic Breath CV (±5 V)");
 		configInput(DAMP_CV_INPUT, "High-Partial Damp CV (±5 V)");
 		configInput(SUB_CV_INPUT, "Equave Sub Level CV (±5 V)");
+		configInput(SUPER_CV_INPUT, "Supersaw CV (±5 V)");
+		configInput(VOICES_CV_INPUT, "Supersaw Voices CV (±5 V)");
+		configInput(DETUNE_CV_INPUT, "Supersaw Spacing CV (±5 V)");
 
 		configOutput(POLY_OUTPUT, "Polyphonic Left / Mono Audio");
 		configOutput(MIX_OUTPUT, "Stereo Mix Left / Mono Audio");
@@ -645,6 +675,9 @@ struct XLimitMonzoVCO : Module {
 		params[FOLD_PARAM].setValue(clamp(s.fold, 0.f, 1.f));
 		params[ATTACK_PARAM].setValue(clamp(s.attack, 0.f, 1.f));
 		params[BREATH_PARAM].setValue(clamp(s.breath, 0.f, 1.f));
+		params[SUPER_PARAM].setValue(clamp(s.superAmt, 0.f, 1.f));
+		params[VOICES_PARAM].setValue(std::round(clamp(s.superVoices, 1.f, 16.f)));
+		params[DETUNE_PARAM].setValue(clamp(s.superCents, 1.f, 40.f));
 		for (int k = 0; k < MAX_PARTIALS; k++) {
 			mUserPartialGain[k].store(clamp(s.userGain[k], 0.f, 2.f), std::memory_order_relaxed);
 		}
@@ -669,6 +702,9 @@ struct XLimitMonzoVCO : Module {
 		json_object_set_new(j, "fold", json_real(s.fold));
 		json_object_set_new(j, "attack", json_real(s.attack));
 		json_object_set_new(j, "breath", json_real(s.breath));
+		json_object_set_new(j, "superAmt", json_real(s.superAmt));
+		json_object_set_new(j, "superVoices", json_real(s.superVoices));
+		json_object_set_new(j, "superCents", json_real(s.superCents));
 		json_t* ug = json_array();
 		for (int k = 0; k < MAX_PARTIALS; k++) {
 			json_array_append_new(ug, json_real(s.userGain[k]));
@@ -693,6 +729,9 @@ struct XLimitMonzoVCO : Module {
 		if (json_t* x = json_object_get(j, "fold")) s.fold = clamp(static_cast<float>(json_number_value(x)), 0.f, 1.f);
 		if (json_t* x = json_object_get(j, "attack")) s.attack = clamp(static_cast<float>(json_number_value(x)), 0.f, 1.f);
 		if (json_t* x = json_object_get(j, "breath")) s.breath = clamp(static_cast<float>(json_number_value(x)), 0.f, 1.f);
+		if (json_t* x = json_object_get(j, "superAmt")) s.superAmt = clamp(static_cast<float>(json_number_value(x)), 0.f, 1.f);
+		if (json_t* x = json_object_get(j, "superVoices")) s.superVoices = clamp(static_cast<float>(json_number_value(x)), 1.f, 16.f);
+		if (json_t* x = json_object_get(j, "superCents")) s.superCents = clamp(static_cast<float>(json_number_value(x)), 1.f, 40.f);
 		if (json_t* ug = json_object_get(j, "userGain")) {
 			if (json_is_array(ug)) {
 				const size_t n = std::min(json_array_size(ug), static_cast<size_t>(MAX_PARTIALS));
@@ -706,6 +745,7 @@ struct XLimitMonzoVCO : Module {
 	json_t* dataToJson() override {
 		json_t* rootJ = json_object();
 		json_object_set_new(rootJ, "expanderSource", json_integer(mExpanderSource.load(std::memory_order_relaxed)));
+		json_object_set_new(rootJ, "swarmHarmonic", json_boolean(mSwarmHarmonic.load(std::memory_order_relaxed)));
 		json_object_set_new(rootJ, "hasStoredA", json_boolean(mHasStoredA));
 		json_object_set_new(rootJ, "hasStoredB", json_boolean(mHasStoredB));
 		json_object_set_new(rootJ, "hasRefSnap", json_boolean(mHasRefSnap));
@@ -725,6 +765,7 @@ struct XLimitMonzoVCO : Module {
 		if (json_t* srcJ = json_object_get(rootJ, "expanderSource")) {
 			mExpanderSource.store(clamp(static_cast<int>(json_integer_value(srcJ)), 0, 2), std::memory_order_relaxed);
 		}
+		if (json_t* x = json_object_get(rootJ, "swarmHarmonic")) mSwarmHarmonic.store(json_boolean_value(x), std::memory_order_relaxed);
 		if (json_t* x = json_object_get(rootJ, "hasStoredA")) mHasStoredA = json_boolean_value(x);
 		if (json_t* x = json_object_get(rootJ, "hasStoredB")) mHasStoredB = json_boolean_value(x);
 		if (json_t* x = json_object_get(rootJ, "hasRefSnap")) mHasRefSnap = json_boolean_value(x);
@@ -1427,6 +1468,9 @@ struct XLimitMonzoVCO : Module {
 		s.fold = clamp(params[FOLD_PARAM].getValue(), 0.f, 1.f);
 		s.attack = clamp(params[ATTACK_PARAM].getValue(), 0.f, 1.f);
 		s.breath = clamp(params[BREATH_PARAM].getValue(), 0.f, 1.f);
+		s.superAmt = clamp(params[SUPER_PARAM].getValue(), 0.f, 1.f);
+		s.superVoices = clamp(params[VOICES_PARAM].getValue(), 1.f, 16.f);
+		s.superCents = clamp(params[DETUNE_PARAM].getValue(), 1.f, 40.f);
 		for (int k = 0; k < MAX_PARTIALS; k++) {
 			s.userGain[k] = clamp(mUserPartialGain[k].load(std::memory_order_relaxed), 0.f, 2.f);
 		}
@@ -1482,6 +1526,9 @@ struct XLimitMonzoVCO : Module {
 			r.fold = blend(srcA.fold, mSnapB.fold, live.fold, mRefSnap.fold, 0.f, 1.f);
 			r.attack = blend(srcA.attack, mSnapB.attack, live.attack, mRefSnap.attack, 0.f, 1.f);
 			r.breath = blend(srcA.breath, mSnapB.breath, live.breath, mRefSnap.breath, 0.f, 1.f);
+			r.superAmt = blend(srcA.superAmt, mSnapB.superAmt, live.superAmt, mRefSnap.superAmt, 0.f, 1.f);
+			r.superVoices = blend(srcA.superVoices, mSnapB.superVoices, live.superVoices, mRefSnap.superVoices, 1.f, 16.f);
+			r.superCents = blend(srcA.superCents, mSnapB.superCents, live.superCents, mRefSnap.superCents, 1.f, 40.f);
 			for (int k = 0; k < MAX_PARTIALS; k++) {
 				r.userGain[k] = blend(srcA.userGain[k], mSnapB.userGain[k], live.userGain[k], mRefSnap.userGain[k], 0.f, 2.f);
 			}
@@ -1631,6 +1678,12 @@ struct XLimitMonzoVCO : Module {
 		mEffFold = fold;
 		mEffAttack = attack;
 		mEffBreath = breath;
+		auto superCv = [&](int input, int att) {
+			return inputs[input].isConnected() ? inputs[input].getVoltage() * 0.2f * params[att].getValue() : 0.f;
+		};
+		mEffSuper = clamp(eff.superAmt + superCv(SUPER_CV_INPUT, SUPER_CV_PARAM), 0.f, 1.f);
+		mEffSuperVoices = static_cast<int>(std::round(clamp(eff.superVoices + 15.f * superCv(VOICES_CV_INPUT, VOICES_CV_PARAM), 1.f, 16.f)));
+		mEffSuperCents = clamp(eff.superCents + 40.f * superCv(DETUNE_CV_INPUT, DETUNE_CV_PARAM), 1.f, 40.f);
 		if (breath > 0.005f) {
 			mBreathTimeSec += ctrlDt;
 			if (mBreathTimeSec > 6283.185f) mBreathTimeSec -= 6283.185f;
@@ -2168,6 +2221,9 @@ struct XLimitMonzoVCO : Module {
 			refreshDriftCache();
 		}
 
+		mSwarm.tick(dt, mEffSuper, mEffSuperVoices, mEffSuperCents);
+		const bool swarmHarmonic = mSwarmHarmonic.load(std::memory_order_relaxed);
+
 		for (int c = 0; c < channels; c++) {
 			if (chPitchChanged[c] || (ctrlTick && mVoicePitchDirty[c]) || spectrumMoved || roughMoved || dtChanged || shapeDirtyNow || chEnvMoved[c]) {
 				rebuildChannelCache(c, mCachedFreq0D[c], mCachedLog2Freq0[c], dt, chGateHigh[c]);
@@ -2204,7 +2260,24 @@ struct XLimitMonzoVCO : Module {
 			const auto& ampL = mCachedEffAmpL[c];
 			const auto& ampR = mCachedEffAmpR[c];
 
-			if (!useExtTzFm && !useExtPm && !useSelfFb) {
+			if (mSwarm.active) {
+				if (mSwarm.due(c)) {
+					mSwarm.update(c, dt, mNumPartials, mCachedFreq0D[c], mCachedLog2Freq0[c], mSmoothedRatios.data(),
+						mSmoothedLog2Ratios.data(), swarmHarmonic, stereoActive, mEffWidth);
+				}
+				float fmScale = 1.f, phaseMod = 0.f;
+				if (useSelfFb) {
+					phaseMod = 0.5f * (mFbHist1[c] + mFbHist2[c]) * fmDepth * 0.24f;
+				}
+				else if (useExtPm) {
+					phaseMod = (inputs[FM_INPUT].getPolyVoltage(c) * 0.2f) * fmDepth * 0.85f;
+				}
+				else if (useExtTzFm) {
+					fmScale = clamp(1.f + (inputs[FM_INPUT].getPolyVoltage(c) * 0.2f) * (fmDepth * 3.f), -12.f, 12.f);
+				}
+				mSwarm.render(c, activeEnd, ph.data(), inc.data(), ampL.data(), ampR.data(), fmScale, phaseMod, stereoActive, sampleL, sampleR);
+			}
+			else if (!useExtTzFm && !useExtPm && !useSelfFb) {
 				if (stereoActive) {
 					float_4 accL0(0.f), accL1(0.f);
 					float_4 accR0(0.f), accR1(0.f);
@@ -3146,94 +3219,100 @@ struct XLimitMonzoVCOWidget : ModuleWidget {
 			mm2px(Vec(301.5f, 25.5f)), module, XLimitMonzoVCO::FORMANT_KEYTRK_PARAM, XLimitMonzoVCO::KEYTRK_LIGHT));
 		addParam(createParamCentered<TL1105>(mm2px(Vec(319.5f, 25.5f)), module, XLimitMonzoVCO::CLEAR_EDIT_PARAM));
 
-		// Row 2 (cy = 50.0 mm, aligned with Chord Scales!): 13 Color-Coded Vertical Cosmic Faders in 3 Banks
+		// Row 2 (cy = 50.0 mm, aligned with Chord Scales!): 14 Color-Coded Vertical Cosmic Faders in 3 Banks
 		// SPECTRAL (5): Formant, Reso, Fold, Stretch, Prime
 		auto* sFmt = createParamCentered<Slider>(mm2px(Vec(177.7f, 50.0f)), module, XLimitMonzoVCO::FORMANT_FREQ_PARAM);
 		sFmt->configure(Vec(7.2f, 22.2f), nvgRGB(105, 220, 255), nvgRGB(30, 155, 225), 0.45f, 5);
 		addParam(sFmt);
 
-		auto* sRso = createParamCentered<Slider>(mm2px(Vec(189.5f, 50.0f)), module, XLimitMonzoVCO::FORMANT_RESO_PARAM);
+		auto* sRso = createParamCentered<Slider>(mm2px(Vec(188.6f, 50.0f)), module, XLimitMonzoVCO::FORMANT_RESO_PARAM);
 		sRso->configure(Vec(7.2f, 22.2f), nvgRGB(88, 185, 255), nvgRGB(28, 125, 215), 0.45f, 5);
 		addParam(sRso);
 
-		auto* sFld = createParamCentered<Slider>(mm2px(Vec(201.3f, 50.0f)), module, XLimitMonzoVCO::FOLD_PARAM);
+		auto* sFld = createParamCentered<Slider>(mm2px(Vec(199.5f, 50.0f)), module, XLimitMonzoVCO::FOLD_PARAM);
 		sFld->configure(Vec(7.2f, 22.2f), nvgRGB(255, 110, 118), nvgRGB(225, 58, 72), 0.f, 5);
 		addParam(sFld);
 
-		auto* sStr = createParamCentered<Slider>(mm2px(Vec(213.1f, 50.0f)), module, XLimitMonzoVCO::STRETCH_PARAM);
+		auto* sStr = createParamCentered<Slider>(mm2px(Vec(210.4f, 50.0f)), module, XLimitMonzoVCO::STRETCH_PARAM);
 		sStr->configure(Vec(7.2f, 22.2f), nvgRGB(255, 204, 78), nvgRGB(235, 165, 30), 0.5f, 5);
 		addParam(sStr);
 
-		auto* sPrm = createParamCentered<Slider>(mm2px(Vec(224.9f, 50.0f)), module, XLimitMonzoVCO::PRIME_COLOR_PARAM);
+		auto* sPrm = createParamCentered<Slider>(mm2px(Vec(221.3f, 50.0f)), module, XLimitMonzoVCO::PRIME_COLOR_PARAM);
 		sPrm->configure(Vec(7.2f, 22.2f), nvgRGB(190, 115, 255), nvgRGB(145, 70, 235), 0.5f, 5);
 		addParam(sPrm);
 
 		// ENVELOPE (3): Attack, Decay, Damp
-		auto* sAtk = createParamCentered<Slider>(mm2px(Vec(239.3f, 50.0f)), module, XLimitMonzoVCO::ATTACK_PARAM);
+		auto* sAtk = createParamCentered<Slider>(mm2px(Vec(234.6f, 50.0f)), module, XLimitMonzoVCO::ATTACK_PARAM);
 		sAtk->configure(Vec(7.2f, 22.2f), nvgRGB(255, 175, 92), nvgRGB(230, 125, 38), 0.f, 5);
 		addParam(sAtk);
 
-		auto* sDcy = createParamCentered<Slider>(mm2px(Vec(251.1f, 50.0f)), module, XLimitMonzoVCO::DECAY_PARAM);
+		auto* sDcy = createParamCentered<Slider>(mm2px(Vec(245.5f, 50.0f)), module, XLimitMonzoVCO::DECAY_PARAM);
 		sDcy->configure(Vec(7.2f, 22.2f), nvgRGB(255, 132, 82), nvgRGB(230, 88, 40), 0.f, 5);
 		addParam(sDcy);
 
-		auto* sDmp = createParamCentered<Slider>(mm2px(Vec(262.9f, 50.0f)), module, XLimitMonzoVCO::DAMP_PARAM);
+		auto* sDmp = createParamCentered<Slider>(mm2px(Vec(256.4f, 50.0f)), module, XLimitMonzoVCO::DAMP_PARAM);
 		sDmp->configure(Vec(7.2f, 22.2f), nvgRGB(255, 112, 135), nvgRGB(220, 65, 92), 0.5f, 5);
 		addParam(sDmp);
 
-		// SPACE & VOICE (5): Width, Drift, Breath, Sub, Morph
-		auto* sWid = createParamCentered<Slider>(mm2px(Vec(277.3f, 50.0f)), module, XLimitMonzoVCO::WIDTH_PARAM);
+		// SPACE & VOICE (6): Width, Drift, Breath, Sub, Morph, Super
+		auto* sWid = createParamCentered<Slider>(mm2px(Vec(269.7f, 50.0f)), module, XLimitMonzoVCO::WIDTH_PARAM);
 		sWid->configure(Vec(7.2f, 22.2f), nvgRGB(105, 250, 185), nvgRGB(40, 190, 135), 0.35f, 5);
 		addParam(sWid);
 
-		auto* sDrf = createParamCentered<Slider>(mm2px(Vec(289.1f, 50.0f)), module, XLimitMonzoVCO::DRIFT_PARAM);
+		auto* sDrf = createParamCentered<Slider>(mm2px(Vec(280.6f, 50.0f)), module, XLimitMonzoVCO::DRIFT_PARAM);
 		sDrf->configure(Vec(7.2f, 22.2f), nvgRGB(90, 232, 215), nvgRGB(32, 175, 160), 0.08f, 5);
 		addParam(sDrf);
 
-		auto* sBrt = createParamCentered<Slider>(mm2px(Vec(300.9f, 50.0f)), module, XLimitMonzoVCO::BREATH_PARAM);
+		auto* sBrt = createParamCentered<Slider>(mm2px(Vec(291.5f, 50.0f)), module, XLimitMonzoVCO::BREATH_PARAM);
 		sBrt->configure(Vec(7.2f, 22.2f), nvgRGB(155, 245, 120), nvgRGB(85, 185, 55), 0.f, 5);
 		addParam(sBrt);
 
-		auto* sSub = createParamCentered<Slider>(mm2px(Vec(312.7f, 50.0f)), module, XLimitMonzoVCO::SUB_PARAM);
+		auto* sSub = createParamCentered<Slider>(mm2px(Vec(302.4f, 50.0f)), module, XLimitMonzoVCO::SUB_PARAM);
 		sSub->configure(Vec(7.2f, 22.2f), nvgRGB(130, 155, 255), nvgRGB(72, 102, 225), 0.f, 5);
 		addParam(sSub);
 
-		auto* sMrp = createParamCentered<Slider>(mm2px(Vec(324.5f, 50.0f)), module, XLimitMonzoVCO::MORPH_PARAM);
+		auto* sMrp = createParamCentered<Slider>(mm2px(Vec(313.3f, 50.0f)), module, XLimitMonzoVCO::MORPH_PARAM);
 		sMrp->configure(Vec(7.2f, 22.2f), nvgRGB(255, 105, 185), nvgRGB(235, 70, 145), 0.f, 5);
 		addParam(sMrp);
 
-		// Rows 3-4 (cy = 74.2 & 85.8 mm): 13 Bipolar CV Attenuverters paired vertically above their 13 CV Jacks
+		auto* sSup = createParamCentered<Slider>(mm2px(Vec(324.2f, 50.0f)), module, XLimitMonzoVCO::SUPER_PARAM);
+		sSup->configure(Vec(7.2f, 22.2f), nvgRGB(255, 190, 70), nvgRGB(225, 130, 20), 0.f, 5);
+		addParam(sSup);
+
+		// Rows 3-4 (cy = 74.2 & 85.8 mm): 14 Bipolar CV Attenuverters paired vertically above their 14 CV Jacks
 		addParam(createParamCentered<Trimpot>(mm2px(Vec(177.7f, 74.2f)), module, XLimitMonzoVCO::FORMANT_CV_PARAM));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(189.5f, 74.2f)), module, XLimitMonzoVCO::RESO_CV_PARAM));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(201.3f, 74.2f)), module, XLimitMonzoVCO::FOLD_CV_PARAM));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(213.1f, 74.2f)), module, XLimitMonzoVCO::STRETCH_CV_PARAM));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(224.9f, 74.2f)), module, XLimitMonzoVCO::PRIME_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(188.6f, 74.2f)), module, XLimitMonzoVCO::RESO_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(199.5f, 74.2f)), module, XLimitMonzoVCO::FOLD_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(210.4f, 74.2f)), module, XLimitMonzoVCO::STRETCH_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(221.3f, 74.2f)), module, XLimitMonzoVCO::PRIME_CV_PARAM));
 
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(239.3f, 74.2f)), module, XLimitMonzoVCO::ATTACK_CV_PARAM));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(251.1f, 74.2f)), module, XLimitMonzoVCO::DECAY_CV_PARAM));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(262.9f, 74.2f)), module, XLimitMonzoVCO::DAMP_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(234.6f, 74.2f)), module, XLimitMonzoVCO::ATTACK_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(245.5f, 74.2f)), module, XLimitMonzoVCO::DECAY_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(256.4f, 74.2f)), module, XLimitMonzoVCO::DAMP_CV_PARAM));
 
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(277.3f, 74.2f)), module, XLimitMonzoVCO::WIDTH_CV_PARAM));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(289.1f, 74.2f)), module, XLimitMonzoVCO::DRIFT_CV_PARAM));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(300.9f, 74.2f)), module, XLimitMonzoVCO::BREATH_CV_PARAM));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(312.7f, 74.2f)), module, XLimitMonzoVCO::SUB_CV_PARAM));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(324.5f, 74.2f)), module, XLimitMonzoVCO::MORPH_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(269.7f, 74.2f)), module, XLimitMonzoVCO::WIDTH_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(280.6f, 74.2f)), module, XLimitMonzoVCO::DRIFT_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(291.5f, 74.2f)), module, XLimitMonzoVCO::BREATH_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(302.4f, 74.2f)), module, XLimitMonzoVCO::SUB_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(313.3f, 74.2f)), module, XLimitMonzoVCO::MORPH_CV_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(324.2f, 74.2f)), module, XLimitMonzoVCO::SUPER_CV_PARAM));
 
 		addInput(createInputCentered<Port>(mm2px(Vec(177.7f, 85.8f)), module, XLimitMonzoVCO::FORMANT_CV_INPUT));
-		addInput(createInputCentered<Port>(mm2px(Vec(189.5f, 85.8f)), module, XLimitMonzoVCO::RESO_CV_INPUT));
-		addInput(createInputCentered<Port>(mm2px(Vec(201.3f, 85.8f)), module, XLimitMonzoVCO::FOLD_CV_INPUT));
-		addInput(createInputCentered<Port>(mm2px(Vec(213.1f, 85.8f)), module, XLimitMonzoVCO::STRETCH_CV_INPUT));
-		addInput(createInputCentered<Port>(mm2px(Vec(224.9f, 85.8f)), module, XLimitMonzoVCO::PRIME_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(188.6f, 85.8f)), module, XLimitMonzoVCO::RESO_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(199.5f, 85.8f)), module, XLimitMonzoVCO::FOLD_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(210.4f, 85.8f)), module, XLimitMonzoVCO::STRETCH_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(221.3f, 85.8f)), module, XLimitMonzoVCO::PRIME_CV_INPUT));
 
-		addInput(createInputCentered<Port>(mm2px(Vec(239.3f, 85.8f)), module, XLimitMonzoVCO::ATTACK_CV_INPUT));
-		addInput(createInputCentered<Port>(mm2px(Vec(251.1f, 85.8f)), module, XLimitMonzoVCO::DECAY_CV_INPUT));
-		addInput(createInputCentered<Port>(mm2px(Vec(262.9f, 85.8f)), module, XLimitMonzoVCO::DAMP_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(234.6f, 85.8f)), module, XLimitMonzoVCO::ATTACK_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(245.5f, 85.8f)), module, XLimitMonzoVCO::DECAY_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(256.4f, 85.8f)), module, XLimitMonzoVCO::DAMP_CV_INPUT));
 
-		addInput(createInputCentered<Port>(mm2px(Vec(277.3f, 85.8f)), module, XLimitMonzoVCO::WIDTH_CV_INPUT));
-		addInput(createInputCentered<Port>(mm2px(Vec(289.1f, 85.8f)), module, XLimitMonzoVCO::DRIFT_CV_INPUT));
-		addInput(createInputCentered<Port>(mm2px(Vec(300.9f, 85.8f)), module, XLimitMonzoVCO::BREATH_CV_INPUT));
-		addInput(createInputCentered<Port>(mm2px(Vec(312.7f, 85.8f)), module, XLimitMonzoVCO::SUB_CV_INPUT));
-		addInput(createInputCentered<Port>(mm2px(Vec(324.5f, 85.8f)), module, XLimitMonzoVCO::MORPH_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(269.7f, 85.8f)), module, XLimitMonzoVCO::WIDTH_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(280.6f, 85.8f)), module, XLimitMonzoVCO::DRIFT_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(291.5f, 85.8f)), module, XLimitMonzoVCO::BREATH_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(302.4f, 85.8f)), module, XLimitMonzoVCO::SUB_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(313.3f, 85.8f)), module, XLimitMonzoVCO::MORPH_CV_INPUT));
+		addInput(createInputCentered<Port>(mm2px(Vec(324.2f, 85.8f)), module, XLimitMonzoVCO::SUPER_CV_INPUT));
 
 		// === Bottom Row (y = 100.0..122.5 mm): EVERY control aligned on exact cy = 111.5 mm baseline! ===
 		// Under Col 1 (4.6..70.2): In (V/Oct, Gate, Sync) + Pitch & Fine
@@ -3241,12 +3320,12 @@ struct XLimitMonzoVCOWidget : ModuleWidget {
 		addInput(createInputCentered<Port>(mm2px(Vec(25.7f, 111.5f)), module, XLimitMonzoVCO::GATE_INPUT));
 		addInput(createInputCentered<Port>(mm2px(Vec(39.7f, 111.5f)), module, XLimitMonzoVCO::SYNC_INPUT));
 
-		addParam(createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(54.5f, 111.5f)), module, XLimitMonzoVCO::PITCH_PARAM));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(65.2f, 111.5f)), module, XLimitMonzoVCO::FINE_PARAM));
+		addParam(createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(57.4f, 111.5f)), module, XLimitMonzoVCO::PITCH_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(68.4f, 111.5f)), module, XLimitMonzoVCO::FINE_PARAM));
 
 		// Under Col 2 (73.6..168.12): Inline FM Unit (FM -> FM ± -> Mode) + Timbre A/B Bank
-		addInput(createInputCentered<Port>(mm2px(Vec(78.5f, 111.5f)), module, XLimitMonzoVCO::FM_INPUT));
-		addParam(createParamCentered<Trimpot>(mm2px(Vec(89.0f, 111.5f)), module, XLimitMonzoVCO::FM_DEPTH_PARAM));
+		addInput(createInputCentered<Port>(mm2px(Vec(82.1f, 111.5f)), module, XLimitMonzoVCO::FM_INPUT));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(93.1f, 111.5f)), module, XLimitMonzoVCO::FM_DEPTH_PARAM));
 		static const char* fmShort[NUM_FM_MODES] = { "TZ-FM", "PM", "SELF" };
 		static const char* fmMenu[NUM_FM_MODES] = {
 			"TZ-FM (Thru-Zero Linear FM; auto Self-FB when unplugged)",
@@ -3254,23 +3333,30 @@ struct XLimitMonzoVCOWidget : ModuleWidget {
 			"SELF (Always Internal Self-Phase-Feedback via FM ±)"
 		};
 		MonzoDrop* fmDrop = createParamCentered<MonzoDrop>(
-			mm2px(Vec(104.0f, 111.5f)), module, XLimitMonzoVCO::FM_MODE_PARAM);
+			mm2px(Vec(109.2f, 111.5f)), module, XLimitMonzoVCO::FM_MODE_PARAM);
 		fmDrop->configure(Vec(18.0f, 6.0f), XLimitMonzoVCO::FM_MODE_PARAM, NUM_FM_MODES,
 			FM_TZ_LIN, "FM / Self-Feedback Mode", fmShort, fmMenu);
 		addParam(fmDrop);
 
-		// Timbre A/B Capture Bank (x = 126.0..168.12 mm, flush with Col 2)
+		// Timbre A/B Capture Bank (x = 124.9..141.9 mm)
 		addParam(createLightParamCentered<VCVLightButton<MediumSimpleLight<YellowLight>>>(
-			mm2px(Vec(139.0f, 111.5f)), module, XLimitMonzoVCO::STORE_A_PARAM, XLimitMonzoVCO::STORE_A_LIGHT));
+			mm2px(Vec(129.5f, 111.5f)), module, XLimitMonzoVCO::STORE_A_PARAM, XLimitMonzoVCO::STORE_A_LIGHT));
 		addParam(createLightParamCentered<VCVLightButton<MediumSimpleLight<GreenLight>>>(
-			mm2px(Vec(155.1f, 111.5f)), module, XLimitMonzoVCO::STORE_B_PARAM, XLimitMonzoVCO::STORE_B_LIGHT));
+			mm2px(Vec(137.3f, 111.5f)), module, XLimitMonzoVCO::STORE_B_PARAM, XLimitMonzoVCO::STORE_B_LIGHT));
 
-		// Under Col 3 (171.5..330.68): 5-Jack Stereo + Clean Sub Out Box (x = 171.5..261.5 mm) + V's World Logo
-		addOutput(createOutputCentered<Port>(mm2px(Vec(181.5f, 111.5f)), module, XLimitMonzoVCO::POLY_OUTPUT));
-		addOutput(createOutputCentered<Port>(mm2px(Vec(199.0f, 111.5f)), module, XLimitMonzoVCO::POLY_R_OUTPUT));
-		addOutput(createOutputCentered<Port>(mm2px(Vec(216.5f, 111.5f)), module, XLimitMonzoVCO::MIX_OUTPUT));
-		addOutput(createOutputCentered<Port>(mm2px(Vec(234.0f, 111.5f)), module, XLimitMonzoVCO::MIX_R_OUTPUT));
-		addOutput(createOutputCentered<Port>(mm2px(Vec(251.5f, 111.5f)), module, XLimitMonzoVCO::SUB_OUTPUT));
+		// 5-Jack Stereo + Clean Sub Out Box (x = 219.2..296.2 mm) + V's World Logo, then Supersaw Box (x = 148.5..212.5 mm). 6.7 mm between all groups
+		addOutput(createOutputCentered<Port>(mm2px(Vec(227.7f, 111.5f)), module, XLimitMonzoVCO::POLY_OUTPUT));
+		addOutput(createOutputCentered<Port>(mm2px(Vec(242.7f, 111.5f)), module, XLimitMonzoVCO::POLY_R_OUTPUT));
+		addOutput(createOutputCentered<Port>(mm2px(Vec(257.7f, 111.5f)), module, XLimitMonzoVCO::MIX_OUTPUT));
+		addOutput(createOutputCentered<Port>(mm2px(Vec(272.7f, 111.5f)), module, XLimitMonzoVCO::MIX_R_OUTPUT));
+		addOutput(createOutputCentered<Port>(mm2px(Vec(287.7f, 111.5f)), module, XLimitMonzoVCO::SUB_OUTPUT));
+
+		addParam(createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(155.1f, 111.5f)), module, XLimitMonzoVCO::VOICES_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(164.5f, 111.5f)), module, XLimitMonzoVCO::VOICES_CV_PARAM));
+		addInput(createInputCentered<Port>(mm2px(Vec(173.9f, 111.5f)), module, XLimitMonzoVCO::VOICES_CV_INPUT));
+		addParam(createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(187.1f, 111.5f)), module, XLimitMonzoVCO::DETUNE_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(196.5f, 111.5f)), module, XLimitMonzoVCO::DETUNE_CV_PARAM));
+		addInput(createInputCentered<Port>(mm2px(Vec(205.9f, 111.5f)), module, XLimitMonzoVCO::DETUNE_CV_INPUT));
 	}
 
 	void appendContextMenu(Menu* menu) override {
@@ -3292,6 +3378,17 @@ struct XLimitMonzoVCOWidget : ModuleWidget {
 					subMenu->addChild(createCheckMenuItem(srcLabels[i], "",
 						[=]() { return cur == i; },
 						[=]() { module->mExpanderSource.store(i, std::memory_order_relaxed); }
+					));
+				}
+			}
+		));
+		menu->addChild(createSubmenuItem("Supersaw beating", module->mSwarmHarmonic.load(std::memory_order_relaxed) ? "Harmonic" : "Classic",
+			[=](Menu* subMenu) {
+				static const char* names[2] = { "Harmonic (beat rates stay in just ratios, calm top)", "Classic (same cents for all partials)" };
+				for (int i = 0; i < 2; i++) {
+					subMenu->addChild(createCheckMenuItem(names[i], "",
+						[=]() { return module->mSwarmHarmonic.load(std::memory_order_relaxed) == (i == 0); },
+						[=]() { module->mSwarmHarmonic.store(i == 0, std::memory_order_relaxed); }
 					));
 				}
 			}

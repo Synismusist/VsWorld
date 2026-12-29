@@ -12,142 +12,10 @@ namespace vsworld {
 
 // ---------------------------------------------------------------------------
 // Flagship X-Limit JI Autotuner DSP Engine:
-// - Built-in X-Limit tuning presets (5-Limit..19-Limit, Bohlen-Pierce, 31-EDO)
-// - Microtonal harmonic & comma transposition (±Oct, ±3/2, ±5/4, ±81/80, ±64/63)
-// - Adaptive Just Intonation with Common-Tone Comma Memory & Root Gravity
+// - Mirror: reflections of the lattice (negative harmony, P / R / L, single primes)
 // - Automatic Virtual Fundamental (Acoustic Chord Root) Finder
 // - Exact Monzo Ratio Formatter & Scala (.scl) Exporter
-// - Fast zero-std::exp Retune Slew & Vibrato Pass-Through
 // ---------------------------------------------------------------------------
-
-static constexpr int AUTOTUNER_NUM_GENS = 8;
-
-struct AutotunerTuningPreset {
-	const char* shortName;
-	const char* fullName;
-	int tenneyMetric; // 0 = 2:1 Oct, 2 = 3:1 Tritave
-	int h[AUTOTUNER_NUM_GENS];
-	int s[AUTOTUNER_NUM_GENS];
-	int lb[AUTOTUNER_NUM_GENS];
-	int ub[AUTOTUNER_NUM_GENS];
-	float guessBounds; // Max Guess window in +-cents (EDOs need less than half a step, or Guess skips to a wrong neighbor)
-};
-
-static constexpr int NUM_AUTOTUNER_PRESETS = 10;
-
-inline const std::array<AutotunerTuningPreset, NUM_AUTOTUNER_PRESETS>& getAutotunerPresets() {
-	static const std::array<AutotunerTuningPreset, NUM_AUTOTUNER_PRESETS> presets{{
-		{
-			"5-LIM CHROM", "5-Limit Chromatic (18 pure tones, default)", 0,
-			{ 2, 3, 5, 7, 11, 13, 17, 19 },
-			{ 1, 1, 1, 1,  1,  1,  1,  1 },
-			{-30, -2, -1, 0, 0, 0, 0, 0 },
-			{ 30,  3,  1, 0, 0, 0, 0, 0 },
-			50.f
-		},
-		{
-			"7-LIM LAT", "7-Limit Lattice (pure 7/4 harmonic sevenths)", 0,
-			{ 2, 3, 5, 7, 11, 13, 17, 19 },
-			{ 1, 1, 1, 1,  1,  1,  1,  1 },
-			{-30, -2, -1, -1, 0, 0, 0, 0 },
-			{ 30,  2,  1,  1, 0, 0, 0, 0 },
-			50.f
-		},
-		{
-			"11-LIM LAT", "11-Limit Lattice (neutral 11/9 thirds & 11/8)", 0,
-			{ 2, 3, 5, 7, 11, 13, 17, 19 },
-			{ 1, 1, 1, 1,  1,  1,  1,  1 },
-			{-30, -2, -1, -1, 0, 0, 0, 0 },
-			{ 30,  2,  1,  1, 1, 0, 0, 0 },
-			50.f
-		},
-		{
-			"13-LIM LAT", "13-Limit Lattice (tridecimal 13/8 & 13/10)", 0,
-			{ 2, 3, 5, 7, 11, 13, 17, 19 },
-			{ 1, 1, 1, 1,  1,  1,  1,  1 },
-			{-30, -1, -1, 0, 0, 0, 0, 0 },
-			{ 30,  2,  1, 1, 1, 1, 0, 0 },
-			50.f
-		},
-		{
-			"19-LIM LAT", "19-Limit Lattice (full 8-prime X-Limit)", 0,
-			{ 2, 3, 5, 7, 11, 13, 17, 19 },
-			{ 1, 1, 1, 1,  1,  1,  1,  1 },
-			{-30, -1, -1, 0, 0, 0, 0, 0 },
-			{ 30,  2,  1, 1, 1, 1, 1, 1 },
-			50.f
-		},
-		{
-			"PYTHAGOREAN", "Pythagorean Major (pure 3/2 fifths)", 0,
-			{ 2, 3, 5, 7, 11, 13, 17, 19 },
-			{ 1, 1, 1, 1,  1,  1,  1,  1 },
-			{-30, -1, 0, 0, 0, 0, 0, 0 },
-			{ 30,  5, 0, 0, 0, 0, 0, 0 },
-			50.f
-		},
-		{
-			"BOHLEN-P 3:1", "Bohlen-Pierce (3:1 Tritave non-octave)", 2,
-			{ 2, 3, 5, 7, 11, 13, 17, 19 },
-			{ 1, 1, 1, 1,  1,  1,  1,  1 },
-			{  0, -15, -2, -1, 0, 0, 0, 0 },
-			{  0,  15,  2,  1, 0, 0, 0, 0 },
-			50.f
-		},
-		{
-			"SEPT BLUES", "Septimal Blues (sweet 5/4 + 7/4 otonal)", 0,
-			{ 2, 3, 5, 7, 11, 13, 17, 19 },
-			{ 1, 1, 1, 1,  1,  1,  1,  1 },
-			{-30, -1, 0, 0, 0, 0, 0, 0 },
-			{ 30,  2, 1, 1, 0, 0, 0, 0 },
-			50.f
-		},
-		{
-			"31-EDO", "31-EDO Rational Approximation (meantone)", 0,
-			{ 2, 995, 5, 7, 11, 13, 17, 19 },
-			{ 1, 973, 1, 1,  1,  1,  1,  1 },
-			{-30, -15, 0, 0, 0, 0, 0, 0 },
-			{ 30,  15, 0, 0, 0, 0, 0, 0 },
-			19.f
-		},
-		{
-			"HARM 1..16", "Overtone Series (1..16 pure harmonics)", 0,
-			{ 2, 3, 5, 7, 11, 13, 17, 19 },
-			{ 1, 1, 1, 1,  1,  1,  1,  1 },
-			{-10, 0, 0, 0, 0, 0, 0, 0 },
-			{ 10, 2, 1, 1, 1, 1, 0, 0 },
-			50.f
-		}
-	}};
-	return presets;
-}
-
-static constexpr int NUM_AUTOTUNER_TRANSPOSE = 13;
-
-struct AutotunerTransposeOpt {
-	const char* shortName;
-	const char* menuName;
-	double octShift;
-};
-
-inline const std::array<AutotunerTransposeOpt, NUM_AUTOTUNER_TRANSPOSE>& getAutotunerTransposeOpts() {
-	// Precomputed exact log2 ratios for microtonal harmonic & comma transposition
-	static const std::array<AutotunerTransposeOpt, NUM_AUTOTUNER_TRANSPOSE> opts{{
-		{ "0 (OFF)",  "0 (No transpose)",                       0.0 },
-		{ "+1 OCT",   "+1 Octave (+2/1, +1200.0c)",             1.0 },
-		{ "-1 OCT",   "-1 Octave (-2/1, -1200.0c)",            -1.0 },
-		{ "+3/2",     "+Pure Fifth (+3/2, +702.0c)",            0.5849625007211562 },
-		{ "-3/2",     "-Pure Fifth (-3/2, -702.0c)",           -0.5849625007211562 },
-		{ "+4/3",     "+Pure Fourth (+4/3, +498.0c)",           0.4150374992788438 },
-		{ "-4/3",     "-Pure Fourth (-4/3, -498.0c)",          -0.4150374992788438 },
-		{ "+5/4",     "+Pure Maj 3rd (+5/4, +386.3c)",          0.32192809488736235 },
-		{ "-5/4",     "-Pure Maj 3rd (-5/4, -386.3c)",         -0.32192809488736235 },
-		{ "+81/80",   "+Syntonic Comma (+81/80, +21.5c)",       0.01792190799732761 },
-		{ "-81/80",   "-Syntonic Comma (-81/80, -21.5c)",      -0.01792190799732761 },
-		{ "+64/63",   "+Septimal Comma (+64/63, +27.3c)",       0.02272007650027495 },
-		{ "-64/63",   "-Septimal Comma (-64/63, -27.3c)",      -0.02272007650027495 }
-	}};
-	return opts;
-}
 
 inline int autotunerIgnoredPrimeForMetric(int metric) {
 	switch (metric) {
@@ -324,84 +192,86 @@ inline float computeVirtualChordRoot(
 	return static_cast<float>(std::max(-4.0, std::min(4.0, rootV)));
 }
 
-// Adaptive Just Intonation Engine (Common-Tone Comma Memory + Root Gravity):
-// Eliminates syntonic-comma jumps across chord progressions (C -> Am -> Dm -> G -> C) while
-// preventing runaway cumulative drift via smooth Root Gravity.
-struct AdaptiveJiState {
-	double driftOct = 0.0;
-	int prevCount = 0;
-	std::array<double, 16> prevPitches{};
-
-	void reset() {
-		driftOct = 0.0;
-		prevCount = 0;
-	}
-
-	// Update comma drift when a new chord/note set is solved.
-	// solvedRawPitches[] are the solved pitches BEFORE adding driftOct (in absolute V/Oct).
-	void onChordSolved(
-		int activeCount,
-		const double* solvedRawPitches,
-		float memoryAmt
-	) {
-		const float mem = std::max(0.f, std::min(1.f, memoryAmt));
-
-		if (mem <= 0.005f) {
-			driftOct = 0.0;
-			prevCount = std::min(activeCount, 16);
-			for (int i = 0; i < prevCount; i++) prevPitches[i] = solvedRawPitches[i];
-			return;
-		}
-
-		// Find common tones between the new chord (at current drift) and previous chord's tuned pitches
-		if (prevCount > 0 && activeCount > 0) {
-			double sumComma = 0.0;
-			int matchCount = 0;
-			constexpr double COMMON_TONE_WINDOW_OCT = 42.0 / 1200.0; // ±42c catches 81/80 (21.5c), 64/63 (27.3c)
-			for (int i = 0; i < activeCount; i++) {
-				const double curPitch = solvedRawPitches[i] + driftOct;
-				double bestDiff = 1e9;
-				for (int j = 0; j < prevCount; j++) {
-					const double d = prevPitches[j] - curPitch;
-					if (std::fabs(d) < std::fabs(bestDiff)) {
-						bestDiff = d;
-					}
-				}
-				if (std::fabs(bestDiff) <= COMMON_TONE_WINDOW_OCT) {
-					sumComma += bestDiff;
-					matchCount++;
-				}
-			}
-			if (matchCount > 0) {
-				const double avgComma = sumComma / static_cast<double>(matchCount);
-				driftOct += avgComma * static_cast<double>(mem);
-			}
-		}
-
-		// Hard safety clamp (±300 cents)
-		driftOct = std::max(-0.25, std::min(0.25, driftOct));
-
-		// Remember the tuned pitches (including updated drift) for the next chord change
-		prevCount = std::min(activeCount, 16);
-		for (int i = 0; i < prevCount; i++) {
-			prevPitches[i] = solvedRawPitches[i] + driftOct;
-		}
-	}
-
-	// Root Gravity: pulls the drift back toward 0 over time, independent of how often chords are re-solved.
-	// Calibrated so that one chord every 2 s loses up to 55% of its drift per chord at 100% gravity.
-	void applyGravity(double seconds, float gravityAmt) {
-		const double grav = std::max(0.0, std::min(1.0, static_cast<double>(gravityAmt)));
-		if (driftOct == 0.0 || grav <= 0.0 || seconds <= 0.0) return;
-		double next = driftOct * std::exp(0.5 * seconds * std::log(1.0 - 0.55 * grav));
-		if (std::fabs(next) < 1e-9) next = 0.0;
-		// The sounding chord moves with the drift, so its remembered pitches have to move too
-		for (int i = 0; i < prevCount; i++) {
-			prevPitches[i] += next - driftOct;
-		}
-		driftOct = next;
-	}
+// Mirror axes. The fader axis is fixed to the root: the root and the note n semitones above it swap places (7 = negative harmony).
+// The other three follow the played triad and lead to its neighbors with two common tones.
+static constexpr int MIRROR_NEGATIVE = 7;
+enum AutotunerMirrorFollow {
+	FOLLOW_OFF = 0,
+	FOLLOW_P = 1, // keeps the fifth:       C <-> Cm
+	FOLLOW_R = 2, // keeps the major third: C <-> Am
+	FOLLOW_L = 3, // keeps the minor third: C <-> Em
+	NUM_MIRROR_FOLLOWS = 4
 };
+
+enum AutotunerMirrorVoicing {
+	VOICING_CHORD = 0,   // The mirrored notes are dealt out so that every voice moves as little as possible
+	VOICING_NOTE = 1,    // Every note plays its own reflection, in the octave nearest to its key
+	VOICING_INVERSION = 2, // Real inversion: up becomes down
+	NUM_MIRROR_VOICINGS = 3
+};
+
+// Finds a triad among pitch classes (semitones, folded) and returns the two notes that stay in place.
+// With several triads (seventh chords) the one on the lowest played root wins: classes come sorted by pitch, bass first.
+inline bool findTriadAxis(int follow, int n, const int* semis, int& a, int& b) {
+	for (int i = 0; i < n; i++) {
+		int third = -1, fifth = -1;
+		bool major = false;
+		for (int j = 0; j < n; j++) {
+			const int d = ((semis[j] - semis[i]) % 12 + 12) % 12;
+			if (d == 7) fifth = j;
+			else if (d == 4) { third = j; major = true; }
+			else if (d == 3 && !major) third = j;
+		}
+		if (fifth < 0 || third < 0) continue;
+		if (follow == FOLLOW_P) { a = i; b = fifth; }
+		else if ((follow == FOLLOW_R) == major) { a = i; b = third; }
+		else { a = third; b = fifth; }
+		return true;
+	}
+	return false;
+}
+
+// Deals n mirrored pitch classes out to n played ones with as little movement as possible. Common tones stay where they are,
+// the rest is sorted around the circle and rotated to the shortest total distance.
+// from / to: pitches folded into [0, eq). Result: assigned[i] = index into to.
+inline void assignMirroredClasses(int n, const double* from, const double* to, double eq, int* assigned) {
+	constexpr double COMMON_OCT = 30.0 / 1200.0; // A comma apart is still the same note
+	std::array<int, 16> f{}, t{};
+	std::array<bool, 16> used{};
+	auto distance = [&](int x, int y) {
+		const double d = to[y] - from[x];
+		return std::fabs(d - eq * std::round(d / eq));
+	};
+	int nf = 0;
+	for (int i = 0; i < n; i++) {
+		int best = -1;
+		for (int j = 0; j < n; j++) {
+			if (!used[j] && distance(i, j) < COMMON_OCT && (best < 0 || distance(i, j) < distance(i, best))) best = j;
+		}
+		if (best >= 0) {
+			assigned[i] = best;
+			used[best] = true;
+		}
+		else f[nf++] = i;
+	}
+	int nt = 0;
+	for (int j = 0; j < n; j++) {
+		if (!used[j]) t[nt++] = j;
+	}
+	std::sort(f.begin(), f.begin() + nf, [&](int x, int y) { return from[x] < from[y]; });
+	std::sort(t.begin(), t.begin() + nt, [&](int x, int y) { return to[x] < to[y]; });
+	double bestCost = 1e30;
+	int bestRot = 0;
+	for (int rot = 0; rot < nf; rot++) {
+		double cost = 0.0;
+		for (int i = 0; i < nf; i++) cost += distance(f[i], t[(i + rot) % nf]);
+		if (cost < bestCost - 1e-9) {
+			bestCost = cost;
+			bestRot = rot;
+		}
+	}
+	for (int i = 0; i < nf; i++) assigned[f[i]] = t[(i + bestRot) % nf];
+}
 
 // Export the currently active 1-equave tuning circle angles to a standard Scala (.scl) file.
 inline bool exportTuningToScalaFile(
