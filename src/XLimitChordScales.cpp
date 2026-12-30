@@ -3119,50 +3119,34 @@ struct ChordGraphDisplay : Widget {
 	}
 };
 
-// Split Generative Seed + Live [A|B] Scene OLED pill (with native hover tooltips)
+// Generative Seed OLED pill (click: roll a new seed; with a native hover tooltip)
 struct SeedOledDisplay : Widget {
 	XLimitChordScales* mModule = nullptr;
 	DynamicTooltip mTooltip;
-	int mHoverZone = -1; // 1=Seed, 2=SceneA, 3=SceneB
+	bool mHovered = false;
 
 	SeedOledDisplay() {
-		box.size = mm2px(Vec(27.0f, 6.6f));
+		box.size = mm2px(Vec(21.0f, 6.6f));
 	}
 
-	int hitTestZone(Vec pos) const {
-		const float xMm = pos.x / mm2px(1.f);
-		if (xMm < 16.8f) return 1; // SEED / FRZ
-		if (xMm < 21.9f) return 2; // Scene A
-		return 3; // Scene B
-	}
-
-	void updateTooltip(Vec pos) {
-		mHoverZone = hitTestZone(pos);
+	void updateTooltip() {
 		if (!mModule) {
 			mTooltip.clear();
 			return;
 		}
-		if (mHoverZone == 1) {
-			const int seedVal = mModule->mUiEffectiveSeed.load(std::memory_order_relaxed);
-			mTooltip.setText(string::f("Generative Seed: %03d\nLeft-click: roll new seed", seedVal));
-		}
-		else {
-			const int tgt = (mHoverZone == 2) ? 0 : 1;
-			const int cur = mModule->mActiveScene.load(std::memory_order_relaxed);
-			const char* status = (cur == tgt) ? "Active" : "Inactive";
-			mTooltip.setText(string::f("Scene %c (%s)\nClick: switch | Shift+Click: copy current here",
-				tgt == 0 ? 'A' : 'B', status));
-		}
+		const int seedVal = mModule->mUiEffectiveSeed.load(std::memory_order_relaxed);
+		mTooltip.setText(string::f("Generative Seed: %03d\nLeft-click: roll new seed", seedVal));
 	}
 
 	void onHover(const event::Hover& e) override {
-		updateTooltip(e.pos);
+		mHovered = true;
+		updateTooltip();
 		e.consume(this);
 		Widget::onHover(e);
 	}
 
 	void onLeave(const event::Leave& e) override {
-		mHoverZone = -1;
+		mHovered = false;
 		mTooltip.clear();
 		Widget::onLeave(e);
 	}
@@ -3180,51 +3164,13 @@ struct SeedOledDisplay : Widget {
 				const bool isDark = resolveModuleDark(mModule);
 				const bool frozen = mModule && (mModule->params[XLimitChordScales::FREEZE_PARAM].getValue() >= 0.5f);
 				const int seedVal = mModule ? mModule->mUiEffectiveSeed.load(std::memory_order_relaxed) : 42;
-				const int activeSc = mModule ? mModule->mActiveScene.load(std::memory_order_relaxed) : 0;
 
-				const float splitX = mm2px(16.8f);
-				const float h = box.size.y;
-
-				// Left half: SEED / FRZ readout
 				char buf[24];
 				std::snprintf(buf, sizeof(buf), "%s %03d", frozen ? "FRZ" : "SEED", seedVal);
 				const NVGcolor col = frozen
 					? nvgRGBA(120, 240, 255, 255)
-					: (isDark ? nvgRGBA(255, 214, 108, mHoverZone == 1 ? 255 : 240) : nvgRGBA(225, 240, 255, 250));
-				drawOledCenteredText(args.vg, font->handle, splitX * 0.5f, h * 0.5f, buf, 8.0f, col);
-
-				// Vertical divider inside pill
-				nvgBeginPath(args.vg);
-				nvgMoveTo(args.vg, splitX, mm2px(1.0f));
-				nvgLineTo(args.vg, splitX, h - mm2px(1.0f));
-				nvgStrokeColor(args.vg, isDark ? nvgRGBA(185, 110, 255, 95) : nvgRGBA(150, 195, 245, 95));
-				nvgStrokeWidth(args.vg, 0.7f);
-				nvgStroke(args.vg);
-
-				// Right half: Live [A | B] Scene Switcher
-				const float cellW = (box.size.x - splitX - mm2px(0.8f)) * 0.5f;
-				for (int s = 0; s < 2; s++) {
-					const float cx = splitX + mm2px(0.4f) + (static_cast<float>(s) + 0.5f) * cellW;
-					const bool isAct = (activeSc == s);
-					const bool isHov = (mHoverZone == (s + 2));
-					if (isAct || isHov) {
-						nvgBeginPath(args.vg);
-						nvgRoundedRect(args.vg, cx - cellW * 0.44f, mm2px(1.0f), cellW * 0.88f, h - mm2px(2.0f), mm2px(0.8f));
-						nvgFillColor(args.vg, isAct
-							? (s == 0 ? nvgRGBA(255, 204, 82, isHov ? 70 : 46) : nvgRGBA(105, 248, 195, isHov ? 70 : 46))
-							: nvgRGBA(165, 120, 235, 45));
-						nvgFill(args.vg);
-						nvgStrokeColor(args.vg, isAct
-							? (s == 0 ? nvgRGBA(255, 204, 82, 225) : nvgRGBA(105, 248, 195, 225))
-							: nvgRGBA(205, 165, 255, 165));
-						nvgStrokeWidth(args.vg, 0.75f);
-						nvgStroke(args.vg);
-					}
-					const NVGcolor sCol = isAct
-						? (s == 0 ? nvgRGBA(255, 224, 130, 255) : nvgRGBA(140, 255, 210, 255))
-						: (isHov ? nvgRGBA(235, 220, 255, 240) : (isDark ? nvgRGBA(175, 145, 215, 150) : nvgRGBA(165, 195, 230, 160)));
-					drawOledCenteredText(args.vg, font->handle, cx, h * 0.5f, s == 0 ? "A" : "B", 8.0f, sCol);
-				}
+					: (isDark ? nvgRGBA(255, 214, 108, mHovered ? 255 : 240) : nvgRGBA(225, 240, 255, 250));
+				drawOledCenteredText(args.vg, font->handle, box.size.x * 0.5f, box.size.y * 0.5f, buf, 8.0f, col);
 			}
 		}
 		Widget::drawLayer(args, layer);
@@ -3232,17 +3178,9 @@ struct SeedOledDisplay : Widget {
 
 	void onButton(const event::Button& e) override {
 		if (mModule && e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
-			const int zone = hitTestZone(e.pos);
-			const bool isShift = (e.mods & GLFW_MOD_SHIFT) != 0;
-			if (zone == 1) {
-				const int nextSeed = static_cast<int>(random::u32() % 1000u);
-				mModule->params[XLimitChordScales::SEED_PARAM].setValue(static_cast<float>(nextSeed));
-			}
-			else {
-				const int tgt = (zone == 2) ? 0 : 1;
-				mModule->mPendingSceneCmd.store(isShift ? (tgt + 3) : (tgt + 1), std::memory_order_release);
-			}
-			updateTooltip(e.pos);
+			const int nextSeed = static_cast<int>(random::u32() % 1000u);
+			mModule->params[XLimitChordScales::SEED_PARAM].setValue(static_cast<float>(nextSeed));
+			updateTooltip();
 			e.consume(this);
 			return;
 		}
@@ -3351,7 +3289,7 @@ struct XLimitChordScalesWidget : ModuleWidget {
 		addChild(graph);
 
 		// Right-Side 12 HP Generative Control Center (x = 171.5..229.08 mm)
-		auto* seedOled = createWidgetCentered<SeedOledDisplay>(mm2px(Vec(185.0f, 25.5f)));
+		auto* seedOled = createWidgetCentered<SeedOledDisplay>(mm2px(Vec(186.0f, 25.5f)));
 		seedOled->mModule = module;
 		addChild(seedOled);
 

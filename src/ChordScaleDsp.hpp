@@ -1615,12 +1615,20 @@ inline float generateSeededMelodyNote(
 	outShouldTrigger = true;
 
 	// Build candidate scale degrees biased by harmonic tier:
-	// low Wander -> pure chord tones; mid/high Wander -> lush non-avoid color extensions (9th, 6th/13th, #11th).
-	// Avoid notes (minor-second rubs against the chord) ALWAYS stay excluded unless no other notes exist.
+	// low Wander -> pure chord tones; mid/high Wander -> lush color extensions (9th, 6th/13th, #11th).
+	// Avoid notes a minor second ABOVE a chord tone always stay excluded unless no other notes exist. Those only a
+	// minor second BELOW one (9th of a minor chord, 13th of a dominant) are color tones that fade in with Wander.
 	const float tierRoll = csHash01(seed, cycle, static_cast<uint32_t>(stepIdx * 16 + subdivIdx), 0xB22Du);
-	const bool preferChordTone = (subdivIdx == 0 && tierRoll < (0.82f - 0.28f * wander))
-		|| (tierRoll < (0.72f - 0.44f * wander));
-	const bool avoidAvoids = true;
+	const bool preferChordTone = (subdivIdx == 0 && tierRoll < (0.82f - 0.64f * wander))
+		|| (tierRoll < (0.72f - 0.62f * wander));
+	auto isSoftAvoid = [&](int i) {
+		for (int c = 0; c < scale.noteCount; c++) {
+			if (((scale.chordMask >> c) & 1u) == 0u) continue;
+			const float above = wrapOct(scale.notes[i].oct - scale.notes[c].oct, eqOct);
+			if (above > 0.025f && above < 0.118f) return false;
+		}
+		return true;
+	};
 
 	int pool[CS_MAX_SCALE_NOTES]{};
 	int poolCnt = 0;
@@ -1628,12 +1636,12 @@ inline float generateSeededMelodyNote(
 		const bool isChord = ((scale.chordMask >> i) & 1u) != 0u;
 		const bool isAvoid = ((scale.avoidMask >> i) & 1u) != 0u;
 		if (preferChordTone && !isChord) continue;
-		if (avoidAvoids && isAvoid) continue;
+		if (isAvoid && !(wander > 0.01f && isSoftAvoid(i))) continue;
 		pool[poolCnt++] = i;
 	}
 	if (poolCnt == 0) {
 		for (int i = 0; i < scale.noteCount; i++) {
-			if (!avoidAvoids || !(((scale.avoidMask >> i) & 1u) != 0u)) pool[poolCnt++] = i;
+			if (((scale.avoidMask >> i) & 1u) == 0u) pool[poolCnt++] = i;
 		}
 	}
 	if (poolCnt == 0) {
@@ -1685,13 +1693,14 @@ inline float generateSeededMelodyNote(
 			}
 			if (cCnt > 0) {
 				const float avgHd = hdSum / static_cast<float>(cCnt);
-				// Strong exponential preference for simple consonant ratios (remains musical even at high Wander)
-				const float consStrict = 0.34f * (1.05f - 0.25f * wander);
+				// Exponential preference for simple consonant ratios, relaxed by Wander
+				const float consStrict = 0.34f * (1.05f - 0.90f * wander);
 				tenneyW = std::exp(-std::max(0.f, avgHd - 2.3f) * consStrict);
 			}
+			if (((scale.avoidMask >> idx) & 1u) != 0u) tenneyW *= wander;
 		}
 		else {
-			tenneyW = 1.35f; // pure chord tones always ring cleanly!
+			tenneyW = 1.35f - 0.75f * wander; // pure chord tones always ring cleanly!
 		}
 
 		// Gentle phrase gravity toward comfortable middle register (prevents drifting to ceiling/floor)
