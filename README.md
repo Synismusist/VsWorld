@@ -6,7 +6,7 @@ Plugin for VCV Rack 2.
 
 ## X-Limit JI Autotuner
 
-**X-Limit JI Autotuner** is a 48 HP **Adaptive Just-Intonation & Harmonic Intelligence Engine** that snaps monophonic or 16-voice polyphonic 1V/Oct pitches to an arbitrary X-Limit Monzo lattice — with playable reflections (negative harmony, P / R / L, single primes), interactive circle click-masking, Scala `.scl` export, and a virtual chord root output.
+**X-Limit JI Autotuner** is a 52 HP **Adaptive Just-Intonation & Harmonic Intelligence Engine** that snaps monophonic or 16-voice polyphonic 1V/Oct pitches to an arbitrary X-Limit Monzo lattice — with playable reflections (negative harmony, P / R / L, single primes), interactive circle click-masking, Scala `.scl` export, and a virtual chord root output.
 
 ![X-Limit JI Autotuner (Dark Panel)](docs/panel_dark.png)
 
@@ -40,14 +40,16 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
 - **Out — Trig** *(Poly)*: Fires a 10 V / 10 ms trigger whenever a voice jumps to another ratio, also when a held note is retuned or mirrored. Playing the same note again does not fire.
 - **Out — V-Root** *(Mono V/Oct)*: Automatic **Virtual Chord Fundamental** — computes the true acoustic root of any held chord (even inversions!) folded cleanly into the bass register.
 - **In — Mirror `Gate`, `Axis`, `Prime`:** The gate flips the `Mirror` button while it is high (e.g. every second bar). With right-click → `Mirror input` → `Trigger`, every trigger switches the button on or off instead, and the jack is then called `Trig`. At full attenuverter, `Axis` follows 1V/Oct and `Prime` by one position per volt.
-- **In — `Flow`, `Beat`:** Move the faders above, scaled by their attenuverters. `Flow` takes ±10 V (1 V = 10 %). `Beat` follows 1V/Oct at full attenuverter, so every volt doubles the rate. It can also take a clock (right-click → `Beat input`). The jack is then called `Clk` and its attenuverter disappears.
+- **In — `Flow`, `Beat`:** Move the faders above, scaled by their attenuverters. `Flow` takes ±10 V (1 V = 10 %). `Beat` follows 1V/Oct at full attenuverter, so every volt doubles the rate.
+- **In — `Reset`:** Trigger for the `Flow` reset, does the same as the button above it.
+- **In — `Clk`:** Clock for `Beat`. While it is patched, the `Beat` fader picks a note value. One pulse is a quarter note.
 
 ### Mirror (Right Column)
 
 - **`Mirror`:** Reflects everything you play around an axis, live. The reflection happens in the Just Intonation lattice (all exponents are turned around), so a mirrored chord is exactly as pure as the played one. With the default axis this is **negative harmony** in C: `C → Cm`, `F → Gm`, `G → Fm`, `Am → Eb`, `G7 → Fm6`, and `4:5:6:7` becomes its undertone twin.
-  - **`Axis`:** Turns the axis around the root without steps, once around the circle and back to where it started. The readout shows the two notes that swap places (`C <> G` = negative harmony, `C <> C` = flipped around the root itself) and how far the axis is away from that position in cents. The 12 marks are pure positions. In between, a mirrored chord stays just as pure in itself but slides against the root. Held notes slide along.
-  - **`Axis Mode`:** `Inversion` mirrors the notes. `Transpose` shifts all of them by the same interval instead, from the root to the note the axis points at (`C > G` = up a fifth). In the circle the axis becomes a single hand, and CV is not wrapped around: at full attenuverter it transposes 1V/Oct, also downwards.
-  - **`Quantize`:** The axis clicks into the 12 pure positions, also with CV. A single `Prime` is always mirrored this way, whether the button is on or off (its light is dimmed then).
+  - **`Axis`:** Turns the axis around the root without steps, once around the circle and back to where it started. The readout shows the ratio that swaps places with the root (`1 <> 3/2` = negative harmony, `1 <> 1` = flipped around the root itself), and below it the two notes, or how many cents the axis is away from that position. In between the pure positions, a mirrored chord stays just as pure in itself but slides against the root. Held notes slide along. Right-click the fader to type in a ratio like `7/6`.
+  - **`Axis Mode`:** `Inversion` mirrors the notes. `Transpose` shifts all of them by the same interval instead, from the root to the note the axis points at (`1 > 3/2` = up a fifth). In the circle the axis becomes a single hand, and CV is not wrapped around: at full attenuverter it transposes 1V/Oct, also downwards.
+  - **`Quantize`:** The axis clicks into pure positions, also with CV: all notes of the tuning, or the simplest ones if there are too many (up to 31 per octave). A keyboard always finds the simplest note near each key, the fader also reaches those in between, like `10/9` next to `9/8`. A single `Prime` is always mirrored this way, whether the button is on or off (its light is dimmed then).
   - **Right-click → `Mirror axis follows the chord`:** Instead of the fader, the played triad sets the axis and leads to its neighbors with two common tones: `C > Cm` (P), `C > Am` (R), `C > Em` (L), and back again from minor to major.
   - **`Prime`:** Mirrors all primes, or only one. `only 5` turns the thirds around and leaves the fifths alone.
   - **Tuning Circle:** The gold line is the axis. Drag it by its handles to turn it. Played notes are drawn faintly, mirrored notes brightly.
@@ -56,9 +58,10 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
   - **0 %:** Every chord finds its own purest tuning. **Middle:** Among similarly pure tunings, the one closer to the last chord wins. **100 %:** Common tones practically always stay where they are, even if the new chord gets a little rougher. Example: from Dm to G, the D moves up by 22 cents without Flow and stays put with it.
   - It only uses notes of your table (and respects muted ones), so the tuning never drifts away. It has the most to choose from when the table holds several variants per key.
   - Works with `Guess` in `CHORD + ROOT` and `CHORD FREE`, also for single notes: each one follows the note before it. Notes played within 60 ms count as one chord.
-  - The readout shows how far the notes are from the last chord on average, `0` = only common tones.
+  - The readout shows the harmonic distance (`HD`) of the notes to the last chord on average, `+0.0 HD` = only common tones.
+  - **`Reset` (button and trigger):** Forgets the last chord, so the next one is tuned on its own again, e.g. at the start of every loop. Held notes stay where they are. A trigger that arrives together with a chord already counts for that chord.
 - **`Beat` (off, 0.1–10 Hz):** Detunes the pure chord by a tiny amount, so that every note beats against the lowest one at exactly this rate and the whole chord pulsates evenly. Best heard with bright, sustained sounds and simple ratios.
-  - With a **clock** at its input (right-click → `Beat input`), the fader picks a note value instead, from `4 bars` to `1/16T`, including dotted (`1/8.`) and triplets (`1/8T`). One clock pulse is a quarter note. The clock sets the rate, not the moment of the beats.
+  - With a **clock** at `Clk`, the fader and the `Beat` CV pick a note value instead, from `4 bars` to `1/16T`, including dotted (`1/8.`) and triplets (`1/8T`). One clock pulse is a quarter note. The clock sets the rate, not the moment of the beats.
   - It is added at the very end: mirrored chords beat just as evenly, and the tuning itself is still chosen from the pure notes. Very low notes are detuned by 50 cents at most.
 - **Pitch-bend:** With `Gate` patched, pitch wheel and vibrato of held notes always pass through untouched. A bend that comes to rest on another key is tuned to that key.
 - **`Hold` (right-click):** Latches the notes. With `Gate` patched, only a new gate updates them.

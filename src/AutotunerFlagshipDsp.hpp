@@ -320,6 +320,21 @@ inline int autotunerBeatRatioIndex(float x) {
 	return static_cast<int>(std::round(std::max(0.f, std::min(1.f, x)) * (NUM_AUTOTUNER_BEAT_RATIOS - 1)));
 }
 
+// CV on top of the fader: the note value closest to the rate it asks for. Off counts as one octave below the slowest one.
+inline int autotunerBeatRatioIndex(float x, float cvOct) {
+	const int idx = autotunerBeatRatioIndex(x);
+	if (std::fabs(cvOct) < 1e-4f) return idx;
+	const auto& ratios = getAutotunerBeatRatios();
+	const float slowest = std::log2(ratios[1].perClock);
+	const float want = ((idx == 0) ? slowest - 1.f : std::log2(ratios[idx].perClock)) + cvOct;
+	if (want < slowest - 0.5f) return 0;
+	int best = 1;
+	for (int i = 2; i < NUM_AUTOTUNER_BEAT_RATIOS; i++) {
+		if (std::fabs(std::log2(ratios[i].perClock) - want) < std::fabs(std::log2(ratios[best].perClock) - want)) best = i;
+	}
+	return best;
+}
+
 // Lower case, without spaces, decimal comma -> point
 inline std::string normalizeTypedValue(const std::string& text) {
 	std::string t;
