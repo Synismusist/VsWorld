@@ -67,7 +67,7 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
 ### Parameters & Modes
 
 - **Harmonics (`a_n`, `b_n`)**: Numerator (*Harmonic*) and denominator (*Subharmonic*) for each of the 8 generators (`1..1024`), with an inline OLED `a/b` readout per row. Default generators are the first 8 primes (`2, 3, 5, 7, 11, 13, 17, 19`).
-- **Range (`min`, `max`)**: How many steps of each interval may be stacked down and up (`-30..30`, the exponents `x_min` and `x_max` of the monzos), with an inline OLED `Steps` readout (`min..max`) per row (inactive `0..0` rows dim automatically).
+- **Monzo Range (`min`, `max`)**: How many steps of each interval may be stacked down and up (`-30..30`, the exponents `x_min` and `x_max` of the monzos), with an inline OLED `Steps` readout (`min..max`) per row (inactive `0..0` rows dim automatically).
   - Row LEDs light up red if `x_min > x_max`.
   - The top **Monzo** LED (and all row LEDs) light up red if the total number of generated monzos exceeds the configured table limit (default `1,000,000`; configurable up to `100,000,000` in the right-click menu).
 - **Default mode** (*Guess* and *Remap* both off): Quantizes each input pitch to the closest available pitch in the generated tuning list.

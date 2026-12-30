@@ -562,13 +562,13 @@ struct XLimitJIAutotuner : Module {
 			configParam(S0_PARAM + i, 1.f, 1024.f, 1.f, "Subharmonic");
 			paramQuantities[S0_PARAM + i]->snapEnabled = true;
 
-			configParam(LB0_PARAM + i, -30.f, 30.f, defaultLb[i], "Range min (steps)");
+			configParam(LB0_PARAM + i, -30.f, 30.f, defaultLb[i], "Monzo Range min (steps)");
 			paramQuantities[LB0_PARAM + i]->snapEnabled = true;
 
-			configParam(UB0_PARAM + i, -30.f, 30.f, defaultUb[i], "Range max (steps)");
+			configParam(UB0_PARAM + i, -30.f, 30.f, defaultUb[i], "Monzo Range max (steps)");
 			paramQuantities[UB0_PARAM + i]->snapEnabled = true;
 
-			configLight(BOUNDS0_LIGHT + i, "Range invalid (min above max)");
+			configLight(BOUNDS0_LIGHT + i, "Monzo Range invalid (min above max)");
 			lights[BOUNDS0_LIGHT + i].setBrightness(0.f);
 		}
 
