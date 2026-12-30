@@ -39,7 +39,7 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
 - **Out — V/Oct** *(Poly)*: Tuned X-Limit JI 1V/Oct output (mirrored if `Mirror` is on, including pitch-bend).
 - **Out — Trig** *(Poly)*: Fires a 10 V / 10 ms trigger whenever a voice jumps to another ratio, also when a held note is retuned or mirrored. Playing the same note again does not fire.
 - **Out — V-Root** *(Mono V/Oct)*: Automatic **Virtual Chord Fundamental** — computes the true acoustic root of any held chord (even inversions!) folded cleanly into the bass register.
-- **In — Mirror `Gate`, `Axis`, `Prime`:** The gate flips the `Mirror` button while it is high (e.g. every second bar). At full attenuverter, `Axis` follows 1V/Oct and `Prime` by one position per volt.
+- **In — Mirror `Gate`, `Axis`, `Prime`:** The gate flips the `Mirror` button while it is high (e.g. every second bar). With right-click → `Mirror input` → `Trigger`, every trigger switches the button on or off instead, and the jack is then called `Trig`. At full attenuverter, `Axis` follows 1V/Oct and `Prime` by one position per volt.
 - **In — `Flow`, `Beat`:** Move the faders above, scaled by their attenuverters. `Flow` takes ±10 V (1 V = 10 %). `Beat` follows 1V/Oct at full attenuverter, so every volt doubles the rate. It can also take a clock (right-click → `Beat input`). The jack is then called `Clk` and its attenuverter disappears.
 
 ### Mirror (Right Column)

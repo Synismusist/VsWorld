@@ -275,6 +275,7 @@ struct XLimitJIAutotuner : Module {
 
 	// Beat: detunes the pure chord so that every note beats against the lowest one at the same rate
 	std::atomic<bool> mBeatClockMode{false};
+	std::atomic<bool> mMirrorTrigMode{false}; // Mirror input: every trigger switches the button, instead of a gate that flips it while high
 	dsp::SchmittTrigger mBeatClockIn{};
 	double mBeatClockPeriod = 0.0;
 	double mBeatClockElapsed = 1e9;
@@ -784,6 +785,7 @@ struct XLimitJIAutotuner : Module {
 		mFlowLast.count = 0;
 		mFlowNow.count = 0;
 		mBeatClockMode.store(false, std::memory_order_relaxed);
+		mMirrorTrigMode.store(false, std::memory_order_relaxed);
 		mBeatClockPeriod = 0.0;
 		mUiFlowHd.store(-1.f, std::memory_order_relaxed);
 		mForceParamCheck.store(true, std::memory_order_release);
@@ -800,6 +802,7 @@ struct XLimitJIAutotuner : Module {
 		json_object_set_new(rootJ, "tenneyMetric", json_integer(getTenneyMetric()));
 		json_object_set_new(rootJ, "mirrorFollow", json_integer(mMirrorFollow.load(std::memory_order_relaxed)));
 		json_object_set_new(rootJ, "beatClock", json_boolean(mBeatClockMode.load(std::memory_order_relaxed)));
+		json_object_set_new(rootJ, "mirrorTrig", json_boolean(mMirrorTrigMode.load(std::memory_order_relaxed)));
 		json_t* mJ = json_array();
 		{
 			std::lock_guard<std::mutex> lock(mDisplayMutex);
@@ -823,6 +826,9 @@ struct XLimitJIAutotuner : Module {
 		}
 		if (json_t* bJ = json_object_get(rootJ, "beatClock")) {
 			mBeatClockMode.store(json_boolean_value(bJ), std::memory_order_relaxed);
+		}
+		if (json_t* tJ = json_object_get(rootJ, "mirrorTrig")) {
+			mMirrorTrigMode.store(json_boolean_value(tJ), std::memory_order_relaxed);
 		}
 		// Older patches kept the voicing here, now it is a parameter
 		if (json_t* vJ = json_object_get(rootJ, "mirrorVoicing")) {
@@ -2445,11 +2451,16 @@ struct XLimitJIAutotuner : Module {
 		const float rootF = inputs[ROOT_INPUT].getVoltage();
 		const double rootV = static_cast<double>(rootF);
 
-		// Mirror: the gate flips the button, both CVs act sample-accurately together with the notes
-		mMirrorGate.process(rescale(inputs[MIRROR_GATE_INPUT].getVoltage(), 0.1f, 1.f, 0.f, 1.f));
+		// Mirror: the gate flips the button (or a trigger switches it), both CVs act sample-accurately together with the notes
+		const bool mirrorTrigMode = mMirrorTrigMode.load(std::memory_order_relaxed);
+		const bool mirrorEdge = mMirrorGate.process(rescale(inputs[MIRROR_GATE_INPUT].getVoltage(), 0.1f, 1.f, 0.f, 1.f));
+		if (mirrorTrigMode && mirrorEdge) {
+			mMirrorButton = params[MIRROR_PARAM].getValue() < 0.5f; // Not by hand, see below
+			params[MIRROR_PARAM].setValue(mMirrorButton ? 1.f : 0.f);
+		}
 		const bool mirrorButton = params[MIRROR_PARAM].getValue() >= 0.5f;
-		const bool mirrorOn = mirrorButton != mMirrorGate.isHigh();
-		// The gate switches in time with the music, there the notes that ring out keep their pitch
+		const bool mirrorOn = mirrorButton != (!mirrorTrigMode && mMirrorGate.isHigh());
+		// Gate and trigger switch in time with the music, there the notes that ring out keep their pitch
 		const bool switchedOffByHand = mMirrorOn && !mirrorOn && mirrorButton != mMirrorButton;
 		mMirrorButton = mirrorButton;
 		const int primeIdx = clamp(static_cast<int>(std::round(params[MIRROR_PRIME_PARAM].getValue()
@@ -4592,38 +4603,45 @@ struct MirrorReadout : Widget {
 	}
 };
 
-// Name of the Beat jack, "Clk" while it takes a clock
-struct BeatJackLabel : Widget {
+// Name of a jack that can be switched in the context menu: Beat / Clk, Gate / Trig
+struct ModeJackLabel : Widget {
 	XLimitJIAutotuner* mModule = nullptr;
-	std::shared_ptr<Svg> mSvgs[2][2]; // [dark][clock]
+	std::atomic<bool> XLimitJIAutotuner::* mMode;
+	bool mIsBeat;
+	std::shared_ptr<Svg> mSvgs[2][2]; // [dark][mode]
 
-	BeatJackLabel() {
+	ModeJackLabel(std::atomic<bool> XLimitJIAutotuner::* mode, bool isBeat) : mMode(mode), mIsBeat(isBeat) {
 		box.size = mm2px(Vec(12.f, 4.f));
 		// Same outlines (Arial Bold) as the labels in the panel SVG
-		static const char* paths[2] = {
+		static const char* paths[2][2] = {{
+			// Gate, Trig
+			"M4.5178 2.6473V2.3940H5.1720V2.9929Q5.0766 3.0852 4.8957 3.1554Q4.7147 3.2256 4.5291 3.2256Q4.2932 3.2256 4.1179 3.1267Q3.9426 3.0277 3.8544 2.8437Q3.7662 2.6596 3.7662 2.4433Q3.7662 2.2084 3.8646 2.0259Q3.9631 1.8434 4.1528 1.7460Q4.2973 1.6711 4.5127 1.6711Q4.7926 1.6711 4.9500 1.7885Q5.1074 1.9060 5.1525 2.1131L4.8510 2.1695Q4.8193 2.0587 4.7316 1.9947Q4.6439 1.9306 4.5127 1.9306Q4.3137 1.9306 4.1963 2.0567Q4.0789 2.1828 4.0789 2.4310Q4.0789 2.6986 4.1979 2.8324Q4.3168 2.9662 4.5096 2.9662Q4.6050 2.9662 4.7008 2.9288Q4.7967 2.8914 4.8654 2.8380V2.6473ZM5.6652 2.4433 5.4037 2.3961Q5.4478 2.2382 5.5555 2.1623Q5.6632 2.0864 5.8754 2.0864Q6.0682 2.0864 6.1625 2.1321Q6.2569 2.1777 6.2953 2.2479Q6.3338 2.3182 6.3338 2.5058L6.3307 2.8421Q6.3307 2.9857 6.3445 3.0539Q6.3584 3.1221 6.3963 3.2000H6.1113Q6.1000 3.1713 6.0836 3.1149Q6.0764 3.0893 6.0733 3.0811Q5.9995 3.1528 5.9154 3.1887Q5.8313 3.2246 5.7360 3.2246Q5.5678 3.2246 5.4709 3.1333Q5.3740 3.0421 5.3740 2.9026Q5.3740 2.8104 5.4181 2.7381Q5.4622 2.6658 5.5417 2.6273Q5.6211 2.5889 5.7708 2.5602Q5.9728 2.5222 6.0508 2.4894V2.4607Q6.0508 2.3776 6.0097 2.3423Q5.9687 2.3069 5.8549 2.3069Q5.7780 2.3069 5.7349 2.3371Q5.6919 2.3674 5.6652 2.4433ZM6.0508 2.6771Q5.9954 2.6955 5.8754 2.7211Q5.7554 2.7468 5.7185 2.7714Q5.6621 2.8114 5.6621 2.8729Q5.6621 2.9334 5.7073 2.9775Q5.7524 3.0216 5.8221 3.0216Q5.9000 3.0216 5.9708 2.9703Q6.0231 2.9313 6.0395 2.8750Q6.0508 2.8380 6.0508 2.7345ZM7.1172 2.1110V2.3407H6.9203V2.7796Q6.9203 2.9129 6.9259 2.9349Q6.9316 2.9570 6.9516 2.9713Q6.9716 2.9857 7.0003 2.9857Q7.0403 2.9857 7.1161 2.9580L7.1407 3.1815Q7.0403 3.2246 6.9131 3.2246Q6.8352 3.2246 6.7726 3.1985Q6.7101 3.1723 6.6809 3.1308Q6.6516 3.0893 6.6404 3.0185Q6.6311 2.9683 6.6311 2.8155V2.3407H6.4989V2.1110H6.6311V1.8947L6.9203 1.7265V2.1110ZM7.9477 2.8534 8.2348 2.9016Q8.1795 3.0595 8.0600 3.1421Q7.9406 3.2246 7.7611 3.2246Q7.4771 3.2246 7.3407 3.0390Q7.2330 2.8903 7.2330 2.6637Q7.2330 2.3930 7.3745 2.2397Q7.5160 2.0864 7.7324 2.0864Q7.9754 2.0864 8.1159 2.2469Q8.2564 2.4074 8.2502 2.7386H7.5283Q7.5314 2.8667 7.5981 2.9380Q7.6647 3.0093 7.7642 3.0093Q7.8319 3.0093 7.8780 2.9724Q7.9241 2.9354 7.9477 2.8534ZM7.9641 2.5622Q7.9611 2.4371 7.8995 2.3720Q7.8380 2.3069 7.7498 2.3069Q7.6555 2.3069 7.5940 2.3756Q7.5324 2.4443 7.5335 2.5622Z",
+			"M4.5081 3.2000V1.9511H4.0620V1.6968H5.2566V1.9511H4.8116V3.2000ZM5.7262 3.2000H5.4381V2.1110H5.7057V2.2659Q5.7744 2.1562 5.8293 2.1213Q5.8841 2.0864 5.9539 2.0864Q6.0523 2.0864 6.1436 2.1408L6.0543 2.3920Q5.9815 2.3448 5.9190 2.3448Q5.8585 2.3448 5.8165 2.3781Q5.7744 2.4115 5.7503 2.4986Q5.7262 2.5858 5.7262 2.8637ZM6.2676 1.9634V1.6968H6.5558V1.9634ZM6.2676 3.2000V2.1110H6.5558V3.2000ZM6.8244 3.2718 7.1536 3.3118Q7.1618 3.3692 7.1915 3.3907Q7.2325 3.4215 7.3207 3.4215Q7.4335 3.4215 7.4899 3.3876Q7.5278 3.3651 7.5473 3.3148Q7.5606 3.2790 7.5606 3.1826V3.0236Q7.4314 3.2000 7.2346 3.2000Q7.0151 3.2000 6.8870 3.0144Q6.7865 2.8678 6.7865 2.6494Q6.7865 2.3756 6.9182 2.2310Q7.0500 2.0864 7.2458 2.0864Q7.4479 2.0864 7.5791 2.2638V2.1110H7.8488V3.0882Q7.8488 3.2810 7.8170 3.3764Q7.7852 3.4717 7.7278 3.5261Q7.6704 3.5804 7.5745 3.6112Q7.4786 3.6419 7.3320 3.6419Q7.0551 3.6419 6.9393 3.5471Q6.8234 3.4522 6.8234 3.3066Q6.8234 3.2923 6.8244 3.2718ZM7.0818 2.6330Q7.0818 2.8063 7.1490 2.8867Q7.2161 2.9672 7.3146 2.9672Q7.4202 2.9672 7.4930 2.8847Q7.5658 2.8021 7.5658 2.6401Q7.5658 2.4709 7.4960 2.3889Q7.4263 2.3069 7.3197 2.3069Q7.2161 2.3069 7.1490 2.3874Q7.0818 2.4679 7.0818 2.6330Z"
+		}, {
+			// Beat, Clk
 			"M3.8780 1.6968H4.4788Q4.6573 1.6968 4.7449 1.7116Q4.8326 1.7265 4.9018 1.7737Q4.9710 1.8208 5.0172 1.8993Q5.0633 1.9777 5.0633 2.0751Q5.0633 2.1808 5.0064 2.2689Q4.9495 2.3571 4.8521 2.4012Q4.9895 2.4412 5.0633 2.5376Q5.1371 2.6340 5.1371 2.7642Q5.1371 2.8667 5.0895 2.9636Q5.0418 3.0605 4.9592 3.1185Q4.8767 3.1764 4.7557 3.1897Q4.6798 3.1979 4.3896 3.2000H3.8780ZM4.1815 1.9470V2.2946H4.3804Q4.5578 2.2946 4.6009 2.2895Q4.6788 2.2802 4.7234 2.2356Q4.7680 2.1910 4.7680 2.1182Q4.7680 2.0485 4.7295 2.0049Q4.6911 1.9613 4.6152 1.9521Q4.5701 1.9470 4.3558 1.9470ZM4.1815 2.5448V2.9467H4.4624Q4.6265 2.9467 4.6706 2.9375Q4.7383 2.9252 4.7808 2.8775Q4.8234 2.8298 4.8234 2.7499Q4.8234 2.6822 4.7906 2.6350Q4.7577 2.5878 4.6957 2.5663Q4.6337 2.5448 4.4265 2.5448ZM6.0220 2.8534 6.3092 2.9016Q6.2538 3.0595 6.1343 3.1421Q6.0149 3.2246 5.8354 3.2246Q5.5514 3.2246 5.4150 3.0390Q5.3073 2.8903 5.3073 2.6637Q5.3073 2.3930 5.4489 2.2397Q5.5904 2.0864 5.8067 2.0864Q6.0497 2.0864 6.1902 2.2469Q6.3307 2.4074 6.3245 2.7386H5.6027Q5.6057 2.8667 5.6724 2.9380Q5.7390 3.0093 5.8385 3.0093Q5.9062 3.0093 5.9523 2.9724Q5.9985 2.9354 6.0220 2.8534ZM6.0385 2.5622Q6.0354 2.4371 5.9739 2.3720Q5.9123 2.3069 5.8241 2.3069Q5.7298 2.3069 5.6683 2.3756Q5.6068 2.4443 5.6078 2.5622ZM6.7747 2.4433 6.5132 2.3961Q6.5573 2.2382 6.6650 2.1623Q6.7726 2.0864 6.9849 2.0864Q7.1777 2.0864 7.2720 2.1321Q7.3663 2.1777 7.4048 2.2479Q7.4432 2.3182 7.4432 2.5058L7.4402 2.8421Q7.4402 2.9857 7.4540 3.0539Q7.4678 3.1221 7.5058 3.2000H7.2207Q7.2094 3.1713 7.1930 3.1149Q7.1859 3.0893 7.1828 3.0811Q7.1090 3.1528 7.0249 3.1887Q6.9408 3.2246 6.8454 3.2246Q6.6773 3.2246 6.5804 3.1333Q6.4835 3.0421 6.4835 2.9026Q6.4835 2.8104 6.5276 2.7381Q6.5717 2.6658 6.6511 2.6273Q6.7306 2.5889 6.8803 2.5602Q7.0823 2.5222 7.1602 2.4894V2.4607Q7.1602 2.3776 7.1192 2.3423Q7.0782 2.3069 6.9644 2.3069Q6.8875 2.3069 6.8444 2.3371Q6.8013 2.3674 6.7747 2.4433ZM7.1602 2.6771Q7.1049 2.6955 6.9849 2.7211Q6.8649 2.7468 6.8280 2.7714Q6.7716 2.8114 6.7716 2.8729Q6.7716 2.9334 6.8167 2.9775Q6.8618 3.0216 6.9316 3.0216Q7.0095 3.0216 7.0802 2.9703Q7.1325 2.9313 7.1490 2.8750Q7.1602 2.8380 7.1602 2.7345ZM8.2266 2.1110V2.3407H8.0298V2.7796Q8.0298 2.9129 8.0354 2.9349Q8.0410 2.9570 8.0610 2.9713Q8.0810 2.9857 8.1097 2.9857Q8.1497 2.9857 8.2256 2.9580L8.2502 3.1815Q8.1497 3.2246 8.0226 3.2246Q7.9447 3.2246 7.8821 3.1985Q7.8196 3.1723 7.7903 3.1308Q7.7611 3.0893 7.7498 3.0185Q7.7406 2.9683 7.7406 2.8155V2.3407H7.6083V2.1110H7.7406V1.8947L8.0298 1.7265V2.1110Z",
 			"M5.4806 2.6473 5.7749 2.7406Q5.7073 2.9867 5.5499 3.1062Q5.3925 3.2256 5.1505 3.2256Q4.8510 3.2256 4.6583 3.0211Q4.4655 2.8165 4.4655 2.4617Q4.4655 2.0864 4.6593 1.8788Q4.8531 1.6711 5.1689 1.6711Q5.4448 1.6711 5.6170 1.8342Q5.7196 1.9306 5.7708 2.1110L5.4704 2.1828Q5.4437 2.0659 5.3591 1.9982Q5.2745 1.9306 5.1535 1.9306Q4.9864 1.9306 4.8823 2.0505Q4.7782 2.1705 4.7782 2.4392Q4.7782 2.7242 4.8808 2.8452Q4.9833 2.9662 5.1474 2.9662Q5.2684 2.9662 5.3555 2.8893Q5.4427 2.8124 5.4806 2.6473ZM6.0333 3.2000V1.6968H6.3215V3.2000ZM6.6065 3.2000V1.6968H6.8947V2.4945L7.2320 2.1110H7.5868L7.2146 2.5089L7.6135 3.2000H7.3028L7.0290 2.7109L6.8947 2.8514V3.2000Z"
-		};
+		}};
 		for (int dark = 0; dark < 2; dark++) {
-			for (int clock = 0; clock < 2; clock++) {
-				mSvgs[dark][clock] = std::make_shared<Svg>();
-				mSvgs[dark][clock]->loadString(std::string("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"12mm\" height=\"4mm\" viewBox=\"0 0 12 4\"><path d=\"")
-					+ paths[clock] + "\" fill=\"" + (dark ? "#ffffff" : "#000000") + "\" /></svg>");
+			for (int on = 0; on < 2; on++) {
+				mSvgs[dark][on] = std::make_shared<Svg>();
+				mSvgs[dark][on]->loadString(std::string("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"12mm\" height=\"4mm\" viewBox=\"0 0 12 4\"><path d=\"")
+					+ paths[isBeat][on] + "\" fill=\"" + (dark ? "#ffffff" : "#000000") + "\" /></svg>");
 			}
 		}
 	}
 
 	void draw(const DrawArgs& args) override {
-		const bool clock = mModule && mModule->mBeatClockMode.load(std::memory_order_relaxed);
+		const bool on = mModule && (mModule->*mMode).load(std::memory_order_relaxed);
 		const bool isDark = XLimitJIAutotuner::resolveDarkTheme(mModule);
-		if (clock) {
+		if (mIsBeat && on) {
 			// The line above the jack reaches up to where the attenuverter was, as above the Mirror gate
 			nvgBeginPath(args.vg);
 			nvgRect(args.vg, mm2px(5.84f), mm2px(-19.4f), mm2px(0.32f), mm2px(3.6f));
 			nvgFillColor(args.vg, isDark ? nvgRGBA(0xaa, 0x00, 0xff, 158) : nvgRGBA(0x44, 0x44, 0x44, 158));
 			nvgFill(args.vg);
 		}
-		const auto& svg = mSvgs[isDark][clock];
+		const auto& svg = mSvgs[isDark][on];
 		if (svg->handle) window::svgDraw(args.vg, svg->handle);
 	}
 };
@@ -4715,9 +4733,14 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		addFader(219.3f, M::FLOW_PARAM, M::FLOW_CV_PARAM, M::FLOW_INPUT, nvgRGB(110, 240, 190), nvgRGB(20, 175, 125), 0.f, 5);
 		addFader(232.0f, M::BEAT_PARAM, M::BEAT_CV_PARAM, M::BEAT_INPUT, nvgRGB(255, 130, 175), nvgRGB(225, 60, 120), 0.f, 9);
 		mBeatTrimpot = getParam(M::BEAT_CV_PARAM); // Only for CV, hidden while the jack takes a clock
-		auto* beatLabel = createWidget<BeatJackLabel>(mm2px(Vec(232.0f - 6.0f, 90.0f)));
-		beatLabel->mModule = module;
-		addChild(beatLabel);
+		auto addModeLabel = [&](float x, std::atomic<bool> M::* mode, bool isBeat) {
+			auto* label = new ModeJackLabel(mode, isBeat);
+			label->box.pos = mm2px(Vec(x - 6.0f, 90.0f));
+			label->mModule = module;
+			addChild(label);
+		};
+		addModeLabel(177.5f, &M::mMirrorTrigMode, false);
+		addModeLabel(232.0f, &M::mBeatClockMode, true);
 
 		// === Bottom Row (y = 100.0..122.5 mm) ===
 		// Under Col 1 (4.6..84.0): In Box (V/Oct, Gate, Root) + Guess/Remap controls
@@ -4757,6 +4780,8 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 				mBeatTrimpot->setVisible(!beatClock);
 				m->inputInfos[XLimitJIAutotuner::BEAT_INPUT]->name = beatClock ? "Beat clock (one pulse = 1/4)" : "Beat CV (1V/Oct at 100 %)";
 			}
+			m->inputInfos[XLimitJIAutotuner::MIRROR_GATE_INPUT]->name = m->mMirrorTrigMode.load(std::memory_order_relaxed)
+				? "Mirror trigger (each one switches the Mirror button)" : "Mirror gate (flips the Mirror button while high)";
 		}
 		ModuleWidget::step();
 	}
@@ -4785,6 +4810,18 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 					subMenu->addChild(createCheckMenuItem(followLabels[i], "",
 						[=]() { return module->mMirrorFollow.load(std::memory_order_relaxed) == i; },
 						[=]() { module->mMirrorFollow.store(i, std::memory_order_relaxed); }
+					));
+				}
+			}
+		));
+
+		menu->addChild(createSubmenuItem("Mirror input", module->mMirrorTrigMode.load(std::memory_order_relaxed) ? "Trigger" : "Gate",
+			[=](Menu* subMenu) {
+				static const char* labels[2] = {"Gate (flips the button while high)", "Trigger (each one switches the button)"};
+				for (int i = 0; i < 2; i++) {
+					subMenu->addChild(createCheckMenuItem(labels[i], "",
+						[=]() { return module->mMirrorTrigMode.load(std::memory_order_relaxed) == (i == 1); },
+						[=]() { module->mMirrorTrigMode.store(i == 1, std::memory_order_relaxed); }
 					));
 				}
 			}
