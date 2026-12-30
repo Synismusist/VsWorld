@@ -146,7 +146,7 @@ inline void getAvoidBoxes(int slot, const MmBox*& outBoxes, int& outCount) {
 		{  4.2f, 99.6f,  48.4f, 122.9f }, // In box
 		{ 50.0f, 99.6f, 113.4f, 124.2f }, // Guess / Remap / Chord / Tenney
 		{115.6f, 99.6f, 159.4f, 122.9f }, // 3-jack Out box
-		{162.0f, 99.6f, 205.5f, 122.9f }, // Quantize / Axis Mode / Voicing box
+		{162.0f, 99.6f, 229.0f, 122.9f }, // Quantize / Axis Mode / Voicing box
 		{ 99.4f,  2.5f, 165.4f,   9.5f }, // Title (centered on 52 HP)
 		{  5.0f, 94.0f,  90.0f,  99.2f }, // column labels
 		{229.3f,107.8f, 259.0f, 115.4f }, // V's World + icon

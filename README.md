@@ -49,7 +49,7 @@ Where $V_R$ is the voltage at the **Root** input (defaults to `0 V` / C4 when di
 - **`Mirror`:** Reflects everything you play around an axis, live. The reflection happens in the Just Intonation lattice (all exponents are turned around), so a mirrored chord is exactly as pure as the played one. With the default axis this is **negative harmony** in C: `C → Cm`, `F → Gm`, `G → Fm`, `Am → Eb`, `G7 → Fm6`, and `4:5:6:7` becomes its undertone twin.
   - **`Axis`:** Turns the axis around the root without steps, once around the circle and back to where it started. The readout shows the ratio that swaps places with the root (`1 <> 3/2` = negative harmony, `1 <> 1` = flipped around the root itself), and below it the two notes, or how many cents the axis is away from that position. In between the pure positions, a mirrored chord stays just as pure in itself but slides against the root. Held notes slide along. Right-click the fader to type in a ratio like `7/6`.
   - **`Axis Mode`:** `Inversion` mirrors the notes. `Transpose` shifts all of them by the same interval instead, from the root to the note the axis points at (`1 > 3/2` = up a fifth). In the circle the axis becomes a single hand, and CV is not wrapped around: at full attenuverter it transposes 1V/Oct, also downwards.
-  - **`Quantize`:** The axis clicks into pure positions, also with CV: all notes of the tuning, or the simplest ones if there are too many (up to 31 per octave). A keyboard always finds the simplest note near each key, the fader also reaches those in between, like `10/9` next to `9/8`. A single `Prime` is always mirrored this way, whether the button is on or off (its light is dimmed then).
+  - **`Quantize`:** The axis clicks into pure positions, also with CV: all notes of the tuning, or the simplest ones if there are too many (up to 31 per octave). A keyboard always finds the simplest note near each key, the fader also reaches those in between, like `10/9` next to `9/8`. A single `Prime` is always mirrored this way, whether the button is on or off (if it is off, its light glows dimly then).
   - **Right-click → `Mirror axis follows the chord`:** Instead of the fader, the played triad sets the axis and leads to its neighbors with two common tones: `C > Cm` (P), `C > Am` (R), `C > Em` (L), and back again from minor to major.
   - **`Prime`:** Mirrors all primes, or only one. `only 5` turns the thirds around and leaves the fifths alone.
   - **Tuning Circle:** The gold line is the axis. Drag it by its handles to turn it. Played notes are drawn faintly, mirrored notes brightly.
@@ -102,7 +102,7 @@ Presets are organized into 8 categories under *Preset → Factory presets*:
 - **5-Limit** — Classic 5-limit just intonation modes, hexatonic scales & chromatic lattice
 - **7-Limit** — Septimal scales (`7-Limit Lattice`, `Septimal Blues`, `Septimal Major/Minor`, `Archytas 2-3-7`)
 - **Higher Limits** — 11-limit & 13-limit lattices, `Otonality`/`Utonality`, and `Maqam Neutral (11-Limit)`
-- **Non-Octave** — `Bohlen-Pierce` tritave systems, `Tritave Pentatonic`, and the Pythagorean comma spirals
+- **Non-Octave** — `Bohlen-Pierce` tritave systems and `Tritave Pentatonic`
 - **Chords** — Pure just chords (`Just Major 7th`, `Just Minor 7th`, `Septimal Minor 7th`, `Harmonic Overtone`, `Open Sus`, `Subharmonic Undertone`)
 - **EDO** — Equal temperament approximations via rational generators (`12-EDO` via `873/824`, `31-EDO` via `995/973`)
 - **Experimental** — `Angular Scale` (45°/360° ratios) and `Angular Scale (Dense)`

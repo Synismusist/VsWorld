@@ -2538,8 +2538,8 @@ struct XLimitJIAutotuner : Module {
 			updateCurrentParams();
 			updateButtonLights();
 			lights[MIRROR_LIGHT].setBrightness(mMirrorOn ? 1.f : 0.f);
-			// A single prime is always quantized, so the button has no effect then
-			lights[MIRROR_QUANTIZE_LIGHT].setBrightness(params[MIRROR_QUANTIZE_PARAM].getValue() * (mUiMirrorPrime.load(std::memory_order_relaxed) > 0 ? 0.25f : 1.f));
+			// A single prime is always quantized: dimmed light if the button itself is off
+			lights[MIRROR_QUANTIZE_LIGHT].setBrightness(params[MIRROR_QUANTIZE_PARAM].getValue() >= 0.5f ? 1.f : mUiMirrorPrime.load(std::memory_order_relaxed) > 0 ? 0.25f : 0.f);
 
 			const int curMetric = getTenneyMetric();
 			const bool metricChanged = (curMetric != mLastBuiltTenneyMetric);
@@ -4898,11 +4898,11 @@ struct XLimitJIAutotunerWidget : ModuleWidget {
 		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(137.5f, 111.5f)), module, M::VOUT_OUTPUT));
 		addOutput(createOutputCentered<AutotunerPort>(mm2px(Vec(151.7f, 111.5f)), module, M::VROOT_OUTPUT));
 
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<YellowLight>>>(mm2px(Vec(170.3f, 110.0f)), module, M::MIRROR_QUANTIZE_PARAM, M::MIRROR_QUANTIZE_LIGHT));
-		auto* axisMode = createParamCentered<MirrorDropdown>(mm2px(Vec(192.1f, 104.5f)), module, M::MIRROR_MODE_PARAM);
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<YellowLight>>>(mm2px(Vec(171.0f, 111.5f)), module, M::MIRROR_QUANTIZE_PARAM, M::MIRROR_QUANTIZE_LIGHT));
+		auto* axisMode = createParamCentered<MirrorDropdown>(mm2px(Vec(190.1f, 111.5f)), module, M::MIRROR_MODE_PARAM);
 		axisMode->mShort = {"INVERSION", "TRANSPOSE"};
 		addParam(axisMode);
-		auto* voicing = createParamCentered<MirrorDropdown>(mm2px(Vec(192.1f, 114.7f)), module, M::MIRROR_VOICING_PARAM);
+		auto* voicing = createParamCentered<MirrorDropdown>(mm2px(Vec(214.6f, 111.5f)), module, M::MIRROR_VOICING_PARAM);
 		voicing->mShort = {"CHORD", "NOTE", "REAL INV"};
 		voicing->mIsVoicing = true;
 		addParam(voicing);
