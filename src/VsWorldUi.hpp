@@ -23,6 +23,7 @@ namespace cosmic {
 static constexpr float AUTOTUNER_W_MM = 264.16f; // 52 HP: 34 HP Monzo Table + Circle + 8 HP Mirror + 10 HP Flow & Beat
 static constexpr float MONZO_W_MM = 335.28f; // 66 HP Flagship: 34 HP Monzo Core + 32 HP 13-Fader Spectral Sculpt & Space
 static constexpr float CHORD_W_MM = 304.80f; // 60 HP Flagship: 34 HP Graph + 12 HP Generative + 14 HP Articulation & Performance
+static constexpr float KICK_W_MM = 589.28f; // 116 HP: Sphere display + 54 faders
 static constexpr float BLANK_W_MM = 243.84f; // 48 HP seamless repeating cosmic starfield for Blank Panel
 static constexpr float TOTAL_W_MM = AUTOTUNER_W_MM + MONZO_W_MM + CHORD_W_MM;
 static constexpr float PANEL_H_MM = 128.5f;
@@ -196,6 +197,28 @@ inline void getAvoidBoxes(int slot, const MmBox*& outBoxes, int& outCount) {
 		{292.0f,121.0f, 304.80f,128.5f }  // bottom-right screw
 	};
 
+	static const MmBox kickAvoid[] = {
+		{  4.2f, 10.8f, 587.2f,  17.9f }, // Headers
+		{  4.2f, 20.9f,  41.0f,  94.0f }, // Sphere OLED
+		{ 41.5f, 20.9f, 587.2f,  94.6f }, // 54 faders
+		{  4.2f, 99.6f,  87.0f, 122.9f }, // In box
+		{ 90.6f, 99.6f, 232.4f, 122.9f }, // 11-jack Out box
+		{236.8f, 98.6f, 258.2f, 124.4f }, // Volume knob
+		{262.6f, 99.6f, 319.4f, 122.9f }, // Level OLED
+		{345.8f,105.6f, 369.6f, 121.4f }, // On button and gate
+		{381.8f,105.6f, 405.6f, 121.4f }, // On button and gate
+		{417.8f,105.6f, 441.6f, 121.4f }, // On button and gate
+		{453.8f,105.6f, 477.6f, 121.4f }, // On button and gate
+		{489.8f,105.6f, 513.6f, 121.4f }, // Fill button and trigger
+		{275.1f,  2.5f, 314.3f,   9.5f }, // Title (centered on 116 HP)
+		{554.5f,107.8f, 584.3f, 115.4f }, // V's World + icon
+		{  0.0f,  0.0f,  13.5f,  12.5f }, // top-left stripe & screw
+		{  0.0f, 49.5f,   4.8f,  88.5f }, // 3 lower-left stripes
+		{576.6f,  0.0f, 589.3f,  7.5f }, // top-right screw
+		{  0.0f,121.0f,  12.0f, 128.5f }, // bottom-left screw
+		{576.6f,121.0f, 589.3f,128.5f }  // bottom-right screw
+	};
+
 	if (slot == 0) {
 		outBoxes = autoAvoid;
 		outCount = static_cast<int>(sizeof(autoAvoid) / sizeof(autoAvoid[0]));
@@ -205,6 +228,9 @@ inline void getAvoidBoxes(int slot, const MmBox*& outBoxes, int& outCount) {
 	} else if (slot == 2) {
 		outBoxes = chordAvoid;
 		outCount = static_cast<int>(sizeof(chordAvoid) / sizeof(chordAvoid[0]));
+	} else if (slot == 4) {
+		outBoxes = kickAvoid;
+		outCount = static_cast<int>(sizeof(kickAvoid) / sizeof(kickAvoid[0]));
 	} else {
 		outBoxes = nullptr;
 		outCount = 0;
@@ -245,6 +271,17 @@ inline void getNebulaAvoidBoxes(int slot, const MmBox*& outBoxes, int& outCount)
 		{  0.0f, 49.8f,   4.7f,  88.2f }  // 3 lower-left stripes
 	};
 
+	static const MmBox kickNeb[] = {
+		{  4.4f, 11.0f,  40.8f,  17.7f }, // Sphere header
+		{ 41.7f, 11.0f, 586.8f,  17.7f }, // Fader headers
+		{  4.4f, 21.1f,  40.8f,  93.8f }, // Sphere OLED
+		{  4.4f, 99.8f,  86.8f, 122.7f }, // In box
+		{ 90.8f, 99.8f, 232.2f, 122.7f }, // 11-jack Out box
+		{262.8f, 99.8f, 319.2f, 122.7f }, // Level OLED
+		{  0.0f,  0.0f,  13.2f,  12.2f }, // top-left stripe & screw
+		{  0.0f, 49.8f,   4.7f,  88.2f }  // 3 lower-left stripes
+	};
+
 	if (slot == 0) {
 		outBoxes = autoNeb;
 		outCount = static_cast<int>(sizeof(autoNeb) / sizeof(autoNeb[0]));
@@ -254,6 +291,9 @@ inline void getNebulaAvoidBoxes(int slot, const MmBox*& outBoxes, int& outCount)
 	} else if (slot == 2) {
 		outBoxes = chordNeb;
 		outCount = static_cast<int>(sizeof(chordNeb) / sizeof(chordNeb[0]));
+	} else if (slot == 4) {
+		outBoxes = kickNeb;
+		outCount = static_cast<int>(sizeof(kickNeb) / sizeof(kickNeb[0]));
 	} else {
 		outBoxes = nullptr;
 		outCount = 0;
@@ -287,17 +327,17 @@ struct CachedSlot {
 };
 
 inline const CachedSlot& getOrCreateTextures(NVGcontext* vg, int slot) {
-	static CachedSlot cache[4];
-	slot = (slot >= 0 && slot <= 3) ? slot : 0;
+	static CachedSlot cache[5];
+	slot = (slot >= 0 && slot <= 4) ? slot : 0;
 	if (cache[slot].vg == vg && cache[slot].imageHandle > 0 && cache[slot].nebulaGlowHandle > 0
 		&& cache[slot].starGlowHandle > 0 && cache[slot].starBloomHandle > 0) {
 		return cache[slot];
 	}
 
 	const bool isBlank = (slot == 3);
-	const float xStart = (slot == 0) ? 0.f : ((slot == 1) ? AUTOTUNER_W_MM : ((slot == 2) ? (AUTOTUNER_W_MM + MONZO_W_MM) : 0.f));
-	const float wMm = (slot == 0) ? AUTOTUNER_W_MM : ((slot == 1) ? MONZO_W_MM : ((slot == 2) ? CHORD_W_MM : BLANK_W_MM));
-	const int texW = (slot == 0) ? 1560 : ((slot == 1) ? 1980 : ((slot == 2) ? 1800 : 1440));
+	const float xStart = (slot == 0) ? 0.f : ((slot == 1) ? AUTOTUNER_W_MM : ((slot == 2) ? (AUTOTUNER_W_MM + MONZO_W_MM) : ((slot == 4) ? 0.37f * TOTAL_W_MM : 0.f)));
+	const float wMm = (slot == 0) ? AUTOTUNER_W_MM : ((slot == 1) ? MONZO_W_MM : ((slot == 2) ? CHORD_W_MM : ((slot == 4) ? KICK_W_MM : BLANK_W_MM)));
+	const int texW = (slot == 0) ? 1560 : ((slot == 1) ? 1980 : ((slot == 2) ? 1800 : ((slot == 4) ? 3480 : 1440)));
 	const int texH = 760;
 
 	// Compute smooth domain-warped 3D Cylindrical Simplex fBm at half resolution (fast ~6 ms once!)
@@ -416,7 +456,7 @@ inline const CachedSlot& getOrCreateTextures(NVGcontext* vg, int slot) {
 		{208.f, 106.f, 255.f}  // radiant violet
 	};
 
-	uint32_t rng = (slot == 0) ? 0x56A1337Bu : ((slot == 1) ? 0x8C3D91E5u : ((slot == 2) ? 0xD24F7A19u : 0x91B4C63Du));
+	uint32_t rng = (slot == 0) ? 0x56A1337Bu : ((slot == 1) ? 0x8C3D91E5u : ((slot == 2) ? 0xD24F7A19u : ((slot == 4) ? 0x2F6BD813u : 0x91B4C63Du)));
 	const int nStars = static_cast<int>(texW * texH * 0.0034f);
 	const float pxToMmX = wMm / static_cast<float>(texW);
 	const float pxToMmY = PANEL_H_MM / static_cast<float>(texH);
@@ -711,8 +751,8 @@ struct TwinkleStar {
 };
 
 inline const std::vector<TwinkleStar>& getTwinkleStars(int slot) {
-	static std::vector<TwinkleStar> stars[4];
-	slot = (slot >= 0 && slot <= 3) ? slot : 0;
+	static std::vector<TwinkleStar> stars[5];
+	slot = (slot >= 0 && slot <= 4) ? slot : 0;
 	if (!stars[slot].empty()) {
 		return stars[slot];
 	}
@@ -726,12 +766,12 @@ inline const std::vector<TwinkleStar>& getTwinkleStars(int slot) {
 		{255, 182, 124}  // warm amber starlight
 	};
 
-	const float wMm = (slot == 0) ? AUTOTUNER_W_MM : ((slot == 1) ? MONZO_W_MM : ((slot == 2) ? CHORD_W_MM : BLANK_W_MM));
+	const float wMm = (slot == 0) ? AUTOTUNER_W_MM : ((slot == 1) ? MONZO_W_MM : ((slot == 2) ? CHORD_W_MM : ((slot == 4) ? KICK_W_MM : BLANK_W_MM)));
 	const MmBox* avoid = nullptr;
 	int avoidCount = 0;
 	getAvoidBoxes(slot, avoid, avoidCount);
 
-	uint32_t rng = (slot == 0) ? 0x71E4A93Du : ((slot == 1) ? 0x3B9F2C61u : ((slot == 2) ? 0xA47E51C3u : 0x5D82E94Bu));
+	uint32_t rng = (slot == 0) ? 0x71E4A93Du : ((slot == 1) ? 0x3B9F2C61u : ((slot == 2) ? 0xA47E51C3u : ((slot == 4) ? 0x63D1A70Fu : 0x5D82E94Bu)));
 	const int target = (slot == 0) ? 24 : ((slot == 3) ? 44 : 26);
 	int tries = 0;
 

@@ -267,8 +267,8 @@ struct XLimitJIAutotuner : Module {
 	int mFlowStep = 0;
 	bool mFlowNewChord = false;
 	bool mFlowForget = false; // Reset: the next chord starts afresh
-	dsp::SchmittTrigger mFlowResetIn{};
-	dsp::BooleanTrigger mFlowResetButton{};
+	dsp::SchmittTrigger mFlowResetIn;
+	dsp::BooleanTrigger mFlowResetButton;
 	float mFlowChordAge = 1e9f; // Seconds since the current chord began
 	double mFlowRootV = 0.0;
 	uint64_t mFlowTableVer = 0;
@@ -282,7 +282,7 @@ struct XLimitJIAutotuner : Module {
 	// Beat: detunes the pure chord so that every note beats against the lowest one at the same rate
 	std::atomic<int> mUiBeatRatio{0};
 	std::atomic<bool> mMirrorTrigMode{false}; // Mirror input: every trigger switches the button, instead of a gate that flips it while high
-	dsp::SchmittTrigger mBeatClockIn{};
+	dsp::SchmittTrigger mBeatClockIn;
 	double mBeatClockPeriod = 0.0;
 	double mBeatClockElapsed = 1e9;
 	float mBeatHz = 0.f;
@@ -376,7 +376,7 @@ struct XLimitJIAutotuner : Module {
 	float mLastAvgPairHd = 0.f;
 
 	// Mirror
-	dsp::SchmittTrigger mMirrorGate{};
+	dsp::SchmittTrigger mMirrorGate;
 	bool mMirrorOn = false;
 	int mMirrorAxis = vsworld::MIRROR_NEGATIVE; // Pure position nearest to the axis
 	double mAxisPitch = 7.0 / 12.0;             // Root to its reflection, in octaves

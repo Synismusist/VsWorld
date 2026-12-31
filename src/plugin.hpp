@@ -17,6 +17,7 @@ void saveGlobalSettings();
 extern Model* modelXLimitJIAutotuner;
 extern Model* modelXLimitMonzoVCO;
 extern Model* modelXLimitChordScales;
+extern Model* modelBrutalDrums;
 extern Model* modelVsWorldBlank;
 extern Model* modelXLimitJIAutotunerLegacy;
 extern Model* modelXLimitJIVCO;

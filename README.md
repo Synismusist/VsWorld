@@ -224,6 +224,44 @@ Some of the sequencing ideas are also inspired by [MetaFugue](https://github.com
 
 ---
 
+## Brutal Drums
+
+![Brutal Drums](docs/brutal_drums_dark.png)
+
+A 116 HP drum machine for **schranz and hard techno**: kick, rumble, grind, percussion, hihats and ride, all glued together by one distortion. Everything is synthesized, there are no samples inside. There is no randomness either, so equal hits sound equal and loops can be repeated exactly.
+
+**Quick start:** Patch one trigger per beat into `Trig` (150–170 BPM sounds best) and listen to `Mix L` / `Mix R`. The other parts find their 16ths on their own. For an exact grid, also patch a 16th clock into `Clk`.
+
+- **`KICK`:** A hit sphere with a microphone inside, heard as a falling tone. `Tune`, `Drop`, `Fall`, and `Decay` shape it, `Mic` and `Skin` its overtones (drag the microphone in the display). `Punch` is the click with a short gap before the body, `Knock` the hard mids in the attack. `Bessel` layers a drum membrane over it, `Tension` tunes that membrane.
+- **`RUMBLE`:** The sphere rings on between the kicks. `Growl` and `Speed` make it lumpy, `Whoosh` adds noise, `Duck` lets the kick push it away.
+- **`GRIND`:** A distorted second kick on every 16th, the scratching engine of the loop. `Groove` runs from straight over rolling and offbeat to gallop, `Swell` and `Smear` soften attack and release.
+- **`PERC`:** Short hits on a round membrane in 20 patterns. `Tones` spreads the high and low hits, `Skin` goes from a dry thud to a ringing drum, and `Wires` turns it into a snare.
+- **`TOPS`:** Hihats and ride in 16 patterns. `Dirt` scratches, `Vocode` lets them speak through a rough tone. `Open`, `Stick`, `Bend`, and `Metal` shape the hats, `Ring` and `Wash` the ride.
+- **`SUM`:** `Hole` clears the lower mids, `Drive` distorts the bass, and `Glue` lets the bass wave squeeze everything above it.
+- **`Ghosts`** (in `PERC` and `TOPS`): how loud the quiet notes of a pattern are.
+- **`Width`:** Stereo for each part. It only touches the sides: the bass stays in the middle, and the mono sum does not change.
+
+Every fader has an attenuverter and a CV input (±10 V, at full attenuverter 1 V moves it by 10 %).
+
+### Performing
+
+- **On / off buttons (`Rumble`, `Grind`, `Perc`, `Tops`):** Mute parts without clicks. A trigger at the jack beside a button switches it. With right-click → `On/off inputs` → `Gate`, the part plays while the gate is high instead.
+- **`Fill` (button and trigger):** One bar in which perc and tops get denser and end in a 32nd roll, on top of the chosen patterns. For automatic fills, patch a clock divider that fires every 8 or 16 bars.
+
+### Inputs & Outputs
+
+- **`Trig`, `Hit` button:** One hit per beat. The time between the last two triggers sets the tempo (60–240 BPM).
+- **`Clk`** *(optional)*: One pulse per 16th for all patterns.
+- **`Accent`** *(optional)*: Strength of the next hit, 0–10 V.
+- **`V/Oct`:** Tunes the kick and the rumble.
+- **`Ext L`, `Ext R`:** Brings in other sounds, like a screech or a stab. They run through the same `Drive` and `Glue`, the kick pushes them away, and they come out at the mix. `Ext L` alone goes to both sides.
+- **Out:** `Kick`, every part in stereo, and the finished `Mix L` / `Mix R`. The left jack of a part is mono if nothing is patched into the right one.
+- **`Volume`:** Level of the mix with a peak meter. It only turns down.
+
+**Export (right-click → `Export WAV loop`):** Saves the current sound as a seamless loop of 2 beats, 1 bar, or 4 bars, or all parts as separate files.
+
+---
+
 ## Cosmic Blank
 
 ![Cosmic Blank](docs/blank_dark.png)

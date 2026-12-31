@@ -44,6 +44,16 @@
       ]
     },
     {
+      "slug": "BrutalDrums",
+      "name": "Brutal Drums",
+      "description": "Synthesized schranz drums without samples: kick from a hit sphere and a Bessel membrane, rumble, grind (distorted 16ths), percussion, hihats and ride, with fills and an input for external sounds",
+      "tags": [
+        "Drum",
+        "Synth voice",
+        "Physical modeling"
+      ]
+    },
+    {
       "slug": "VsWorldBlank",
       "name": "Cosmic Blank",
       "description": "Resizable cosmic dark-mode blank panel",

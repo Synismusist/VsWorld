@@ -284,7 +284,7 @@ struct XLimitMonzoVCO : Module {
 	alignas(16) std::array<std::array<float, MAX_PARTIALS>, PORT_MAX_CHANNELS> mCachedEffAmpR{};
 
 	// Per-channel phase-reset Sync triggers, stereo anti-click & per-partial physical decay envelopes
-	std::array<dsp::SchmittTrigger, PORT_MAX_CHANNELS> mSyncTriggers{};
+	std::array<dsp::SchmittTrigger, PORT_MAX_CHANNELS> mSyncTriggers;
 	std::array<float, PORT_MAX_CHANNELS> mLastRawL{};
 	std::array<float, PORT_MAX_CHANNELS> mLastRawR{};
 	std::array<float, PORT_MAX_CHANNELS> mSyncDeclickL{};
@@ -305,10 +305,10 @@ struct XLimitMonzoVCO : Module {
 	bool mPrevEnvActive = false;
 	int mLastPhaseMode = PHASE_WARM;
 	float mBreathTimeSec = 0.f;
-	dsp::SchmittTrigger mDeRoughGate{};
-	dsp::SchmittTrigger mStoreATrig{};
-	dsp::SchmittTrigger mStoreBTrig{};
-	dsp::SchmittTrigger mClearEditTrig{};
+	dsp::SchmittTrigger mDeRoughGate;
+	dsp::SchmittTrigger mStoreATrig;
+	dsp::SchmittTrigger mStoreBTrig;
+	dsp::SchmittTrigger mClearEditTrig;
 	float mStoreAFlash = 0.f;
 	float mStoreBFlash = 0.f;
 
